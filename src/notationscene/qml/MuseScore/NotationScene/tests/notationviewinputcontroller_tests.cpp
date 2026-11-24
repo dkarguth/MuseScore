@@ -809,6 +809,11 @@ TEST_F(NotationViewInputControllerTests, Mouse_Press_On_Range_Context_Menu)
     //! right button click
     .WillOnce(Return());
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
+    EXPECT_CALL(*m_interaction, hitElementContext())
+    .WillOnce(ReturnRef(contextMenuOnMeasureContext)); // for context menu
+#endif
+
     //! [GIVEN] No note enter mode, no playing
     EXPECT_CALL(m_view, isNoteEnterMode())
     .WillRepeatedly(Return(false));
@@ -888,9 +893,9 @@ TEST_F(NotationViewInputControllerTests, Mouse_Press_On_Range_Context_Menu_New_S
     .WillOnce(Return());
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
-    .WillOnce(ReturnRef(contextMenuOnMeasureContext)) // for context menu
+    EXPECT_CALL(*m_interaction, hitElementContext())
+    .WillOnce(ReturnRef(contextMenuOnMeasureContext)); // for context menu
 #endif
-    ;
 
     //! [GIVEN] No note enter mode, no playing
     EXPECT_CALL(m_view, isNoteEnterMode())
