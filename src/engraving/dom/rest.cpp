@@ -260,7 +260,7 @@ SymId Rest::getSymbol(DurationType type, int line, int lines) const
     case DurationType::V_HALF:
         return (line < 0 || line >= lines) ? SymId::restHalfLegerLine : SymId::restHalf;
     case DurationType::V_QUARTER:
-        return SymId::restQuarter;
+        return SymId::restQuarterZ;
     case DurationType::V_EIGHTH:
         return SymId::rest8th;
     case DurationType::V_16TH:
