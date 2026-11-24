@@ -98,6 +98,8 @@ enum class Sid : short {
     lyricsLineThickness,
     lyricsMelismaAlign,
     lyricsMelismaPad,
+	lyricsMelismaDotDiameter,
+	lyricsMelismaDotSpacing,
     lyricsDashPad,
     lyricsDashLineThickness,
     lyricsDashYposRatio,

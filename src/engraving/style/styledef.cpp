@@ -87,6 +87,8 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(lyricsMelismaAlign,                         Align(AlignH::LEFT, AlignV::BASELINE)),
 
     styleDef(lyricsMelismaPad,                           0.20_sp),  // the empty space before a melisma line
+	styleDef(lyricsMelismaDotDiameter,                   0.24_sp),
+	styleDef(lyricsMelismaDotSpacing,                    1.05_sp),
     styleDef(lyricsDashPad,                              0.05_sp),  // the min. empty space before and after a dash
     styleDef(lyricsDashLineThickness,                    0.1_sp),   // in sp. units
     styleDef(lyricsDashYposRatio,                        0.50),           // the fraction of lyrics font x-height to raise the dashes above text base line
