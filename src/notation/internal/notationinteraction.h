@@ -194,6 +194,7 @@ public:
 
     // Measure
     void splitSelectedMeasure() override;
+    void splitSelectedMeasureWithSystemBreak() override;
     void splitSelectedMeasuresAt(const Fraction& offset, bool fromEnd, bool lineBreakBetween, bool excludeSecondFromCount) override;
     void joinSelectedMeasures() override;
 
@@ -269,6 +270,7 @@ public:
     void implodeIdenticalRests() override;
     void doubleStemSelection() override;
     void setChorusTagAtSelection() override;
+    void fillTitleFrameFromProperties() override;
 
     void realizeSelectedChordSymbols(bool literal, Voicing voicing, HarmonyDurationType durationType) override;
     void extendToNextNote() override;
@@ -345,6 +347,7 @@ public:
     void toggleDebugShowGapRests() override;
 
 private:
+    void doSplitSelectedMeasure(bool systemBreak);
     mu::engraving::Score* score() const;
     void onScoreInited();
     void onViewModeChanged();

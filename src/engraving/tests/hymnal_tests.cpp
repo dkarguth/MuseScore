@@ -24,11 +24,15 @@
 
 #include "engraving/dom/beam.h"
 #include "engraving/dom/chord.h"
+#include "engraving/dom/stem.h"
+#include "engraving/engravingproject.h"
+#include "engraving/compat/mscxcompat.h"
 #include "engraving/dom/factory.h"
 #include "engraving/dom/lyrics.h"
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/note.h"
+#include "engraving/dom/notedot.h"
 #include "engraving/dom/rest.h"
 #include "engraving/dom/segment.h"
 #include "engraving/dom/system.h"
@@ -36,6 +40,8 @@
 #include "engraving/editing/hymnaltools.h"
 #include "engraving/editing/splitjoinmeasure.h"
 #include "engraving/dom/barline.h"
+#include "engraving/dom/box.h"
+#include "engraving/dom/text.h"
 
 #include "utils/scorerw.h"
 
@@ -87,6 +93,12 @@ TEST_F(Engraving_HymnalTests, doubleStemSingleNote)
     EXPECT_EQ(toChord(s->element(1))->notes().front()->pitch(), 67);
     EXPECT_TRUE(toChord(s->element(0))->up());
     EXPECT_FALSE(toChord(s->element(1))->up());
+    // one head shown, on the down stem (voice 2); voice 1 keeps its stem; heads shared (no offset)
+    EXPECT_FALSE(toChord(s->element(0))->notes().front()->visible());
+    EXPECT_TRUE(toChord(s->element(1))->notes().front()->visible());
+    ASSERT_TRUE(toChord(s->element(0))->stem());
+    EXPECT_TRUE(toChord(s->element(0))->stem()->visible());
+    EXPECT_DOUBLE_EQ(toChord(s->element(1))->notes().front()->pageX(), toChord(s->element(0))->notes().front()->pageX());
     // voice 2 was empty: no rests may have been left behind
     EXPECT_FALSE(hasVisibleRestInMeasure(score->firstMeasure(), 1));
 
@@ -95,6 +107,7 @@ TEST_F(Engraving_HymnalTests, doubleStemSingleNote)
     s = crSegment(score, 0);
     EXPECT_FALSE(s->element(1));
     EXPECT_EQ(toChord(s->element(0))->notes().size(), 1);
+    EXPECT_TRUE(toChord(s->element(0))->notes().front()->visible());
 
     delete score;
 }
@@ -121,6 +134,9 @@ TEST_F(Engraving_HymnalTests, doubleStemSecond)
     ASSERT_EQ(lower->notes().size(), 1);
     EXPECT_EQ(upper->notes().front()->pitch(), 62);
     EXPECT_EQ(lower->notes().front()->pitch(), 60);
+    // a second is two different notes: both heads stay visible
+    EXPECT_TRUE(upper->notes().front()->visible());
+    EXPECT_TRUE(lower->notes().front()->visible());
     EXPECT_TRUE(upper->up());
     EXPECT_FALSE(lower->up());
     EXPECT_FALSE(hasVisibleRestInMeasure(score->firstMeasure(), 1));
@@ -309,23 +325,23 @@ TEST_F(Engraving_HymnalTests, lyricsJustifyWords)
     for (size_t i = 0; i < chords.size(); ++i) {
         EXPECT_NEAR(chords[i]->pageX(), chordX[i], 0.001);
     }
-    // the smallest gap never shrinks, and something moved
+    // every gap is at least the min word gap, and something moved
     ASSERT_EQ(before.size(), after.size());
     ASSERT_FALSE(before.empty());
-    EXPECT_GE(*std::min_element(after.begin(), after.end()) + 0.001, *std::min_element(before.begin(), before.end()));
+    const double minGap = score->style().styleMM(Sid::lyricsJustifyMinWordGap);
+    for (double g : after) {
+        EXPECT_GE(g, minGap - 0.01);
+    }
     bool anyMoved = false;
     for (Chord* c : chords) {
         anyMoved |= std::abs(lyricOf(c)->justifyShift()) > 0.001;
     }
     EXPECT_TRUE(anyMoved);
-    // every syllable still covers its notehead centre
-    for (Chord* c : chords) {
-        Lyrics* l = lyricOf(c);
-        const Note* n = c->upNote();
-        const double anchor = n->pageX() + n->headWidth() * 0.5;
-        EXPECT_LE(l->pageX() + l->ldata()->bbox().left(), anchor + 0.001);
-        EXPECT_GE(l->pageX() + l->ldata()->bbox().right(), anchor - 0.001);
-    }
+    // gaps are more even than before
+    auto spread = [](const std::vector<double>& g) {
+        return *std::max_element(g.begin(), g.end()) - *std::min_element(g.begin(), g.end());
+    };
+    EXPECT_LT(spread(after), spread(before));
     // relayout is stable (shifts don't accumulate)
     std::vector<double> shifts;
     for (Chord* c : chords) {
@@ -466,6 +482,8 @@ TEST_F(Engraving_HymnalTests, convertToSlides)
     hymnal::setChorusTag(score, chords[4]);
     score->endCmd();
     const size_t originalMeasures = score->nmeasures();
+    // manual-only system breaks would put everything on one system once the breaks are removed
+    score->style().set(Sid::onlyManualSystemBreaks, true);
 
     hymnal::SlidesOptions o;
     o.verseCount = hymnal::detectVerseCount(score);
@@ -484,6 +502,8 @@ TEST_F(Engraving_HymnalTests, convertToSlides)
     EXPECT_EQ(slides->nmeasures(), 3);
     EXPECT_DOUBLE_EQ(slides->style().styleD(Sid::pageWidth), 5.0);
     EXPECT_DOUBLE_EQ(slides->style().styleD(Sid::pageHeight), 4.0);
+    EXPECT_FALSE(slides->style().styleB(Sid::onlyManualSystemBreaks));
+    EXPECT_TRUE(score->style().styleB(Sid::onlyManualSystemBreaks));
 
     auto lyricsAt = [slides](Fraction tick) {
         std::vector<String> texts;
@@ -789,5 +809,188 @@ TEST_F(Engraving_HymnalTests, convertToSlidesFinalBarlinesWithoutChorus)
     EXPECT_EQ(m2->endBarLine()->barLineType(), BarLineType::END);
     EXPECT_EQ(slides->lastMeasure()->endBarLine()->barLineType(), BarLineType::END);
     delete slides;
+    delete score;
+}
+
+// the voice 2 copies get the beam mode of the originals: unbeamed eighths stay unbeamed, beamed ones beamed
+TEST_F(Engraving_HymnalTests, doubleStemKeepsBeamMode)
+{
+    for (BeamMode mode : { BeamMode::NONE, BeamMode::AUTO }) {
+        MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+        ASSERT_TRUE(score);
+        startNoteInput(score, DurationType::V_EIGHTH);
+        score->startCmd(TranslatableString::untranslatable("Enter notes"));
+        score->inputState().setBeamMode(mode);
+        score->cmdAddPitch(67, false, false);
+        score->cmdAddPitch(67, false, false);
+        score->endCmd();
+        score->inputState().setNoteEntryMode(false);
+
+        Chord* c1 = toChord(crSegment(score, 0)->element(0));
+        Chord* c2 = toChord(crSegment(score, 240)->element(0));
+        ASSERT_EQ(c1->beamMode(), mode);
+        score->select(c1->notes().front(), SelectType::SINGLE, 0);
+        score->select(c2->notes().front(), SelectType::ADD, 0);
+        score->startCmd(TranslatableString::untranslatable("Double stem"));
+        score->cmdDoubleStem();
+        score->endCmd();
+
+        Chord* d1 = toChord(crSegment(score, 0)->element(1));
+        Chord* d2 = toChord(crSegment(score, 240)->element(1));
+        ASSERT_TRUE(d1 && d2);
+        EXPECT_EQ(d1->beamMode(), mode);
+        EXPECT_EQ(d2->beamMode(), mode);
+        if (mode == BeamMode::NONE) {
+            EXPECT_FALSE(c1->beam());
+            EXPECT_FALSE(d1->beam());
+            EXPECT_FALSE(d2->beam());
+        } else {
+            ASSERT_TRUE(c1->beam());
+            ASSERT_TRUE(d1->beam());
+            EXPECT_EQ(d1->beam(), d2->beam());
+        }
+        delete score;
+    }
+}
+
+// deleting a clone (the slides converter makes several) must not detach the original from its project;
+// that left the project without a score and crashed the next save
+TEST_F(Engraving_HymnalTests, deletingCloneKeepsProjectScore)
+{
+    // a score that belongs to a project, as when a file is opened in the app
+    std::shared_ptr<EngravingProject> project = EngravingProject::create(nullptr);
+    ASSERT_TRUE(bool(compat::loadMsczOrMscx(project, ScoreRW::rootPath() + u"/" + HYMNAL_DATA_DIR + u"hymnal.mscx")));
+    MasterScore* score = project->masterScore();
+    ASSERT_TRUE(score);
+    score->doLayout();
+
+    MasterScore* copy = score->clone();
+    delete copy;
+    EXPECT_EQ(project->masterScore(), score);
+
+    hymnal::SlidesOptions o;
+    MasterScore* slides = hymnal::convertToSlides(score, o);
+    ASSERT_TRUE(slides);
+    delete slides;
+    EXPECT_EQ(project->masterScore(), score);
+    EXPECT_TRUE(bool(project->checkCorrupted()));   // what Save runs first
+}
+
+// shape notes: the "fa" head is drawn differently for up and down stems; the double stem shows a single
+// head, the down-stem one (voice 1 hidden and shared with voice 2, not offset beside it)
+TEST_F(Engraving_HymnalTests, doubleStemShapeNoteFa)
+{
+    MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+    ASSERT_TRUE(score);
+    score->staff(0)->staffType(Fraction(0, 1))->setNoteHeadScheme(NoteHeadScheme::HEAD_SHAPE_NOTE_7_AIKIN);
+    startNoteInput(score, DurationType::V_QUARTER);
+    score->startCmd(TranslatableString::untranslatable("Enter note"));
+    score->cmdAddPitch(65, false, false);   // F4: "fa" in C major
+    score->endCmd();
+    score->inputState().setNoteEntryMode(false);
+
+    Chord* c = toChord(crSegment(score, 0)->element(0));
+    score->select(c->notes().front(), SelectType::SINGLE, 0);
+    score->startCmd(TranslatableString::untranslatable("Double stem"));
+    score->cmdDoubleStem();
+    score->endCmd();
+
+    Note* n1 = toChord(crSegment(score, 0)->element(0))->notes().front();
+    Note* n2 = toChord(crSegment(score, 0)->element(1))->notes().front();
+    EXPECT_FALSE(n1->visible());
+    EXPECT_TRUE(n2->visible());
+    EXPECT_FALSE(n2->chord()->up());
+    EXPECT_DOUBLE_EQ(n1->pageX(), n2->pageX());   // but in the same place: one visible head
+    delete score;
+}
+
+// a dotted note keeps one visible dot after double stem, whether the note is on a line or in a space
+TEST_F(Engraving_HymnalTests, doubleStemDottedNoteKeepsDot)
+{
+    for (int pitch : { 64, 65 }) {   // E4 and F4: one on a line, one in a space
+        MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+        ASSERT_TRUE(score);
+        startNoteInput(score, DurationType::V_QUARTER);
+        score->inputState().setDots(1);
+        score->startCmd(TranslatableString::untranslatable("Enter note"));
+        score->cmdAddPitch(pitch, false, false);
+        score->endCmd();
+        score->inputState().setNoteEntryMode(false);
+
+        Chord* c = toChord(crSegment(score, 0)->element(0));
+        ASSERT_EQ(c->dots(), 1);
+        score->select(c->notes().front(), SelectType::SINGLE, 0);
+        score->startCmd(TranslatableString::untranslatable("Double stem"));
+        score->cmdDoubleStem();
+        score->endCmd();
+
+        int shownDots = 0;
+        for (track_idx_t t : { 0, 1 }) {
+            const Note* n = toChord(crSegment(score, 0)->element(t))->notes().front();
+            for (const NoteDot* dot : n->dots()) {
+                if (n->visible() && dot->visible() && !n->dotsHidden()) {
+                    ++shownDots;
+                }
+            }
+        }
+        EXPECT_EQ(shownDots, 1) << "pitch " << pitch;
+        delete score;
+    }
+}
+
+// "Fill title frame from project properties" creates/updates the title, composer and lyricist texts
+TEST_F(Engraving_HymnalTests, fillTitleFrameFromProperties)
+{
+    MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+    ASSERT_TRUE(score);
+
+    auto texts = [score]() {
+        std::map<TextStyleType, std::vector<String> > result;
+        for (MeasureBase* mb = score->first(); mb && !mb->isMeasure(); mb = mb->next()) {
+            for (EngravingItem* e : mb->el()) {
+                if (e->isText()) {
+                    result[toTextBase(e)->textStyleType()].push_back(toTextBase(e)->plainText());
+                }
+            }
+        }
+        return result;
+    };
+    auto fill = [score]() {
+        score->startCmd(TranslatableString::untranslatable("Fill"));
+        const bool changed = hymnal::fillTitleFrameFromProperties(score);
+        score->endCmd();
+        return changed;
+    };
+
+    // nothing set: nothing happens
+    score->setMetaTag(u"workTitle", u"");
+    score->setMetaTag(u"composer", u"");
+    score->setMetaTag(u"lyricist", u"");
+    score->setMetaTag(u"subtitle", u"");
+    EXPECT_FALSE(fill());
+
+    score->setMetaTag(u"workTitle", u"Day is Dying in the West");
+    score->setMetaTag(u"composer", u"William F. Sherwin");
+    score->setMetaTag(u"lyricist", u"Mary A. Lathbury");
+    EXPECT_TRUE(fill());
+    ASSERT_TRUE(score->first()->isVBox());
+    auto t = texts();
+    EXPECT_EQ(t[TextStyleType::TITLE], std::vector<String>({ u"Day is Dying in the West" }));
+    EXPECT_EQ(t[TextStyleType::COMPOSER], std::vector<String>({ u"William F. Sherwin" }));
+    EXPECT_EQ(t[TextStyleType::LYRICIST], std::vector<String>({ u"Mary A. Lathbury" }));
+    EXPECT_TRUE(t[TextStyleType::SUBTITLE].empty());
+
+    // changed properties update the existing texts instead of adding new ones
+    score->setMetaTag(u"composer", u"W. F. Sherwin");
+    EXPECT_TRUE(fill());
+    t = texts();
+    EXPECT_EQ(t[TextStyleType::COMPOSER], std::vector<String>({ u"W. F. Sherwin" }));
+    EXPECT_EQ(t[TextStyleType::TITLE].size(), 1u);
+    EXPECT_FALSE(fill());   // already up to date
+
+    // undo
+    score->undoRedo(true, nullptr);
+    EXPECT_EQ(texts()[TextStyleType::COMPOSER], std::vector<String>({ u"William F. Sherwin" }));
+
     delete score;
 }

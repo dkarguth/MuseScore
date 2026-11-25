@@ -508,13 +508,16 @@ void LyricsLayout::createOrRemoveLyricsLine(Lyrics* item, LayoutContext& ctx)
 
 //---------------------------------------------------------
 //   justifyWords
-//    Optional (Sid::lyricsJustifyWords): evens out the gaps between consecutive lyric words
-//    of a verse by shifting whole words horizontally. Notes are never moved. Each word
-//    may move at most Sid::lyricsJustifyMaxShift, and only so far that every syllable still
-//    covers its notehead. Each step equalises a word's left and right gap, so the smallest
-//    gap never shrinks and no new collisions are introduced. Words are only balanced
-//    against neighbours on directly consecutive notes; rests, notes without lyrics and
-//    melismas act as fixed boundaries.
+//    Optional (Sid::lyricsJustifyWords): reflows the lyric words of each verse on a system
+//    for readability. Notes are never moved; whole words are shifted horizontally.
+//    For each verse line the shifts minimise
+//      sum (shift / tolerance)^2                           words stay near their notes
+//      + sum over gaps wider than the max word gap ...    wide gaps between words on
+//                                                          consecutive notes are pulled in
+//    subject to every gap between words being at least the min word gap (crammed words are
+//    pushed apart, borrowing space from roomier parts of the line), and the line staying
+//    inside the system. Words with a melisma line stay where they are. The first lyric of
+//    each verse on a system is left-aligned with the other verses.
 //---------------------------------------------------------
 
 void LyricsLayout::justifyWords(System* system, LayoutContext& ctx)
@@ -582,31 +585,42 @@ void LyricsLayout::justifyWords(System* system, LayoutContext& ctx)
         }
     }
 
+    double rightLimit = DBL_MAX;
+    if (const Measure* last = system->lastMeasure()) {
+        rightLimit = last->pageX() + last->width();
+    }
+
     for (auto& [key, lyrics] : verses) {
         double firstShift = 0.0;
         const auto& [tick, left] = firstOnLine.at({ key.staff, key.above });
         if (lyrics.front()->tick() == tick) {
             firstShift = left - leftEdge(lyrics.front());
         }
-        justifyWords(lyrics, ctx, firstShift);
+        justifyWords(lyrics, ctx, firstShift, rightLimit);
     }
 }
 
-void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift)
+void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift, double rightLimit)
 {
     struct Word {
         std::vector<Lyrics*> syllables;
         double left = 0.0;
         double right = 0.0;
-        double minShift = 0.0;
-        double maxShift = 0.0;
         double shift = 0.0;
         Fraction startTick;
         Fraction endTick;     // end of the last note the word occupies (incl. melisma)
         bool fixed = false;
     };
 
-    const double maxShift = ctx.conf().styleMM(Sid::lyricsJustifyMaxShift);
+    if (lyrics.empty()) {
+        return;
+    }
+
+    // work in spatium units so the weights below are independent of the score size
+    const double sp = ctx.conf().spatium();
+    const double tolerance = std::max(double(ctx.conf().styleMM(Sid::lyricsJustifyMaxShift)) / sp, 0.05);
+    const double minGap = double(ctx.conf().styleMM(Sid::lyricsJustifyMinWordGap)) / sp;
+    const double maxGap = std::max(double(ctx.conf().styleMM(Sid::lyricsJustifyMaxWordGap)) / sp, minGap);
 
     // build words in time order
     std::vector<Word> words;
@@ -625,91 +639,112 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
     for (Word& w : words) {
         w.left = DBL_MAX;
         w.right = -DBL_MAX;
-        w.minShift = -maxShift;
-        w.maxShift = maxShift;
         w.startTick = w.syllables.front()->chordRest()->tick();
         w.endTick = w.startTick;
-
         for (Lyrics* l : w.syllables) {
-            const ChordRest* cr = l->chordRest();
             const RectF bbox = l->ldata()->bbox();
             const double x = l->pageX() - l->justifyShift();   // position without an earlier justification
-            const double left = x + bbox.left();
-            const double right = x + bbox.right();
-            w.left = std::min(w.left, left);
-            w.right = std::max(w.right, right);
-            w.endTick = std::max(w.endTick, cr->endTick());
-
+            w.left = std::min(w.left, (x + bbox.left()) / sp);
+            w.right = std::max(w.right, (x + bbox.right()) / sp);
+            w.endTick = std::max(w.endTick, l->chordRest()->endTick());
             if (l->ticks().isNotZero() || l->isMelisma()) {
                 // melisma lines run to a fixed note; keep such words where they are
                 w.fixed = true;
                 w.endTick = std::max(w.endTick, l->endTick());
             }
-
-            // keep the syllable over its notehead
-            double anchor = cr->pageX();
-            double headHalf = 0.0;
-            if (cr->isChord()) {
-                const Note* n = toChord(cr)->upNote();
-                headHalf = n->headWidth() * 0.5;
-                anchor = n->pageX() + headHalf;
-            } else {
-                const RectF crBox = cr->ldata()->bbox();
-                anchor += crBox.center().x();
-                headHalf = crBox.width() * 0.5;
-            }
-            const double margin = std::min(headHalf, (right - left) * 0.5);
-            double lo = anchor + margin - right;   // shift that puts the anchor at the syllable's right margin
-            double hi = anchor - margin - left;    // ... at its left margin
-            lo = std::min(lo, 0.0);
-            hi = std::max(hi, 0.0);
-            w.minShift = std::max(w.minShift, lo);
-            w.maxShift = std::min(w.maxShift, hi);
-        }
-        if (w.minShift > w.maxShift) {
-            w.minShift = w.maxShift = 0.0;
         }
     }
 
-    // two words are neighbours only if the second starts on the note right after the first ends
-    auto connected = [&words](size_t i) {
-        return words[i].endTick == words[i + 1].startTick;
-    };
+    const size_t n = words.size();
+    std::vector<double> shift(n, 0.0);
+    std::vector<double> target(n, 0.0);
+    std::vector<double> weight(n, 1.0 / (tolerance * tolerance));
+    constexpr double FIXED_WEIGHT = 1e8;
+    constexpr double HARD_WEIGHT = 1e5;     // min gap / right edge (penalty form of a hard constraint)
+    constexpr double WIDE_WEIGHT = 1.0;     // pull on gaps wider than the max word gap
 
     // the first word on the line is aligned with the other verses and stays there
-    if (!words.empty()) {
-        words.front().shift = firstShift;
-        words.front().fixed = true;
+    words.front().fixed = true;
+    target.front() = firstShift / sp;
+    for (size_t i = 0; i < n; ++i) {
+        if (words[i].fixed) {
+            weight[i] = FIXED_WEIGHT;
+            shift[i] = target[i];
+        }
     }
 
-    for (int pass = 0; pass < 12 && maxShift > 0.0; ++pass) {
-        bool changed = false;
-        for (size_t i = 1; i + 1 < words.size(); ++i) {
-            Word& w = words[i];
-            if (w.fixed || !connected(i - 1) || !connected(i)) {
-                continue;
-            }
-            const Word& prev = words[i - 1];
-            const Word& next = words[i + 1];
-            const double prevRight = prev.right + prev.shift;
-            const double nextLeft = next.left + next.shift;
-            double target = ((nextLeft + prevRight) - (w.left + w.right)) * 0.5;
-            target = std::clamp(target, w.minShift, w.maxShift);
-            if (std::abs(target - w.shift) > 0.01) {
-                w.shift = target;
-                changed = true;
+    // wide gaps are only pulled in between words on directly consecutive notes, not across rests
+    std::vector<bool> connected(n, false);
+    for (size_t k = 0; k + 1 < n; ++k) {
+        connected[k] = words[k].endTick == words[k + 1].startTick;
+    }
+    const double limit = rightLimit == DBL_MAX ? DBL_MAX : rightLimit / sp;
+
+    // The objective is piecewise quadratic: guess which gap terms are active, solve the
+    // resulting tridiagonal system exactly, and repeat until the active set is stable.
+    std::vector<int> state(n + 1, -1);
+    std::vector<double> diag(n), off(n), rhs(n), cp(n), dp(n);
+    for (int iter = 0; iter < 50; ++iter) {
+        std::vector<int> newState(n + 1, 0);
+        for (size_t k = 0; k + 1 < n; ++k) {
+            const double gap = words[k + 1].left + shift[k + 1] - words[k].right - shift[k];
+            if (gap < minGap - 1e-6) {
+                newState[k] = 1;
+            } else if (connected[k] && gap > maxGap + 1e-6) {
+                newState[k] = 2;
             }
         }
-        if (!changed) {
+        if (limit != DBL_MAX && words.back().right + shift.back() > limit + 1e-6) {
+            newState[n] = 1;
+        }
+        if (newState == state) {
             break;
         }
+        state = newState;
+
+        for (size_t i = 0; i < n; ++i) {
+            diag[i] = weight[i];
+            off[i] = 0.0;
+            rhs[i] = weight[i] * target[i];
+        }
+        for (size_t k = 0; k + 1 < n; ++k) {
+            if (state[k] == 0) {
+                continue;
+            }
+            const double c = state[k] == 1 ? HARD_WEIGHT : WIDE_WEIGHT;
+            const double e = (state[k] == 1 ? minGap : maxGap) - (words[k + 1].left - words[k].right);
+            // c * (shift[k+1] - shift[k] - e)^2
+            diag[k] += c;
+            diag[k + 1] += c;
+            off[k] -= c;
+            rhs[k] -= c * e;
+            rhs[k + 1] += c * e;
+        }
+        if (state[n] == 1) {
+            diag[n - 1] += HARD_WEIGHT;
+            rhs[n - 1] += HARD_WEIGHT * (limit - words.back().right);
+        }
+
+        // Thomas algorithm (symmetric, diagonally dominant)
+        cp[0] = off[0] / diag[0];
+        dp[0] = rhs[0] / diag[0];
+        for (size_t i = 1; i < n; ++i) {
+            const double m = diag[i] - off[i - 1] * cp[i - 1];
+            cp[i] = off[i] / m;
+            dp[i] = (rhs[i] - off[i - 1] * dp[i - 1]) / m;
+        }
+        shift[n - 1] = dp[n - 1];
+        for (size_t i = n - 1; i-- > 0;) {
+            shift[i] = dp[i] - cp[i] * shift[i + 1];
+        }
     }
 
-    for (const Word& w : words) {
-        for (Lyrics* l : w.syllables) {
+    for (size_t i = 0; i < n; ++i) {
+        const double s = shift[i] * sp;
+        for (Lyrics* l : words[i].syllables) {
             Lyrics::LayoutData* ldata = l->mutldata();
-            ldata->setPosX(ldata->pos().x() - l->justifyShift() + w.shift);
-            l->setJustifyShift(w.shift);
+            ldata->setPosX(ldata->pos().x() - l->justifyShift() + s);
+            l->setJustifyShift(s);
         }
     }
 }

@@ -184,6 +184,7 @@ public:
     virtual void moveElementAnchors(QKeyEvent* event) = 0;
 
     virtual void splitSelectedMeasure() = 0;
+    virtual void splitSelectedMeasureWithSystemBreak() = 0;
     virtual void splitSelectedMeasuresAt(const Fraction& offset, bool fromEnd, bool lineBreakBetween, bool excludeSecondFromCount) = 0;
     virtual void joinSelectedMeasures() = 0;
 
@@ -260,6 +261,7 @@ public:
     virtual void implodeIdenticalRests() = 0;
     virtual void doubleStemSelection() = 0;
     virtual void setChorusTagAtSelection() = 0;
+    virtual void fillTitleFrameFromProperties() = 0;
 
     virtual void realizeSelectedChordSymbols(bool literal, Voicing voicing, HarmonyDurationType durationType) = 0;
     virtual void extendToNextNote() = 0;

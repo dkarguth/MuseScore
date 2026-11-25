@@ -69,7 +69,7 @@ private:
     static Lyrics* findNextLyrics(const ChordRest* endChordRest, int verseNumber);
 
     static void computeVerticalPositions(staff_idx_t staffIdx, System* system, LayoutContext& ctx);
-    static void justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift);
+    static void justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift, double rightLimit);
     static void collectLyricsVerses(staff_idx_t staffIdx, System* system, LyricsVersesMap& lyricsVersesAbove,
                                     LyricsVersesMap& lyricsVersesBelow);
 

@@ -242,6 +242,18 @@ void ProjectPropertiesModel::saveProperties()
     project->setMetaInfo(meta, true);
 }
 
+void ProjectPropertiesModel::saveAndFillTitleFrame()
+{
+    saveProperties();
+
+    // called directly: while this dialog is open the "fill-title-frame" action is not
+    // enabled (the notation isn't the current UI context), so dispatching it does nothing
+    INotationPtr notation = context()->currentNotation();
+    if (notation) {
+        notation->interaction()->fillTitleFrameFromProperties();
+    }
+}
+
 void ProjectPropertiesModel::openFileLocation()
 {
     Ret ret = interactive()->revealInFileBrowser(m_projectMetaInfo.filePath.toQString());

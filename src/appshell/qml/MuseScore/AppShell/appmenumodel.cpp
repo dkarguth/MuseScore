@@ -389,6 +389,7 @@ MenuItem* AppMenuModel::makeToolsMenu()
 
     MenuItemList measuresItems {
         makeMenuItem("split-measure"),
+        makeMenuItem("split-measure-system-break"),
         makeMenuItem("split-measures-at"),
         makeMenuItem("join-measures")
     };
@@ -407,6 +408,7 @@ MenuItem* AppMenuModel::makeToolsMenu()
         makeMenuItem("implode-identical-rests"),
         makeSeparator(),
         makeMenuItem("mark-chorus-start"),
+        makeMenuItem("fill-title-frame"),
         makeMenuItem("convert-to-slides"),
         makeSeparator(),
         makeMenuItem("realize-chord-symbols"),

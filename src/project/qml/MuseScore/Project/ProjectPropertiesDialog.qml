@@ -119,6 +119,20 @@ StyledDialogView {
                 }
             }
 
+            FlatButton {
+                text: qsTrc("project", "Fill title frame")
+                toolTipTitle: qsTrc("project", "Fill title frame")
+                toolTipDescription: qsTrc("project", "Save these properties and set the score's title, subtitle, composer and lyricist texts from them")
+                buttonRole: ButtonBoxModel.CustomRole
+                buttonId: ButtonBoxModel.CustomButton + 2
+                isLeftSide: true
+
+                onClicked: {
+                    projectPropertiesModel.saveAndFillTitleFrame()
+                    root.hide()
+                }
+            }
+
             onStandardButtonClicked: function(buttonId) {
                 if (buttonId === ButtonBoxModel.Ok) {
                     projectPropertiesModel.saveProperties()

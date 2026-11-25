@@ -2035,7 +2035,7 @@
                  <property name="bottomMargin">
                   <number>6</number>
                  </property>
-                 <item row="4" column="0" colspan="4">
+                 <item row="5" column="0" colspan="4">
                   <widget class="QGroupBox" name="groupBox_padding">
                    <property name="title">
                     <string>Padding</string>
@@ -2726,7 +2726,7 @@
                    </property>
                   </widget>
                  </item>
-                 <item row="5" column="0" colspan="4">
+                 <item row="6" column="0" colspan="4">
                   <widget class="QGroupBox" name="groupBox_systemHeader">
                    <property name="title">
                     <string>System header</string>
@@ -10860,7 +10860,7 @@
                  <item row="6" column="0" colspan="2">
                   <widget class="QCheckBox" name="lyricsJustifyWords">
                    <property name="toolTip">
-                    <string>Shift lyric words slightly left or right to even out the space between words. Notes are not moved, and each syllable stays under its note.</string>
+                    <string>Reflow lyric words for readability: words are shifted left or right so there is always room between them and very wide gaps are evened out. Notes are not moved.</string>
                    </property>
                    <property name="text">
                     <string>Even out space between words</string>
@@ -10883,7 +10883,7 @@
                  <item row="7" column="0">
                   <widget class="QLabel" name="labelLyricsJustifyMaxShift">
                    <property name="text">
-                    <string>Maximum word shift:</string>
+                    <string>Word shift tolerance:</string>
                    </property>
                    <property name="buddy">
                     <cstring>lyricsJustifyMaxShift</cstring>
@@ -10915,7 +10915,97 @@
                     <string>Reset to default</string>
                    </property>
                    <property name="accessibleName">
-                    <string>Reset 'Maximum word shift' value</string>
+                    <string>Reset 'Word shift tolerance' value</string>
+                   </property>
+                   <property name="text">
+                    <string notr="true"/>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="8" column="0">
+                  <widget class="QLabel" name="labelLyricsJustifyMinWordGap">
+                   <property name="text">
+                    <string>Min. space between words:</string>
+                   </property>
+                   <property name="buddy">
+                    <cstring>lyricsJustifyMinWordGap</cstring>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="8" column="1">
+                  <widget class="QDoubleSpinBox" name="lyricsJustifyMinWordGap">
+                   <property name="toolTip">
+                    <string>Words are always pushed at least this far apart, borrowing space from elsewhere on the line.</string>
+                   </property>
+                   <property name="keyboardTracking">
+                    <bool>false</bool>
+                   </property>
+                   <property name="suffix">
+                    <string>sp</string>
+                   </property>
+                   <property name="decimals">
+                    <number>2</number>
+                   </property>
+                   <property name="maximum">
+                    <double>10.000000000000000</double>
+                   </property>
+                   <property name="singleStep">
+                    <double>0.250000000000000</double>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="8" column="2">
+                  <widget class="QToolButton" name="resetLyricsJustifyMinWordGap">
+                   <property name="toolTip">
+                    <string>Reset to default</string>
+                   </property>
+                   <property name="accessibleName">
+                    <string>Reset 'Min. space between words' value</string>
+                   </property>
+                   <property name="text">
+                    <string notr="true"/>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="9" column="0">
+                  <widget class="QLabel" name="labelLyricsJustifyMaxWordGap">
+                   <property name="text">
+                    <string>Max. space between words:</string>
+                   </property>
+                   <property name="buddy">
+                    <cstring>lyricsJustifyMaxWordGap</cstring>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="9" column="1">
+                  <widget class="QDoubleSpinBox" name="lyricsJustifyMaxWordGap">
+                   <property name="toolTip">
+                    <string>Gaps wider than this between words on consecutive notes are pulled in.</string>
+                   </property>
+                   <property name="keyboardTracking">
+                    <bool>false</bool>
+                   </property>
+                   <property name="suffix">
+                    <string>sp</string>
+                   </property>
+                   <property name="decimals">
+                    <number>2</number>
+                   </property>
+                   <property name="maximum">
+                    <double>10.000000000000000</double>
+                   </property>
+                   <property name="singleStep">
+                    <double>0.250000000000000</double>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="9" column="2">
+                  <widget class="QToolButton" name="resetLyricsJustifyMaxWordGap">
+                   <property name="toolTip">
+                    <string>Reset to default</string>
+                   </property>
+                   <property name="accessibleName">
+                    <string>Reset 'Max. space between words' value</string>
                    </property>
                    <property name="text">
                     <string notr="true"/>

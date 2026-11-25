@@ -5003,6 +5003,16 @@ void NotationInteraction::onElementDestroyed(EngravingItem* element)
 
 void NotationInteraction::splitSelectedMeasure()
 {
+    doSplitSelectedMeasure(/*systemBreak*/ false);
+}
+
+void NotationInteraction::splitSelectedMeasureWithSystemBreak()
+{
+    doSplitSelectedMeasure(/*systemBreak*/ true);
+}
+
+void NotationInteraction::doSplitSelectedMeasure(bool systemBreak)
+{
     EngravingItem* selectedElement = m_selection->element();
     if (!selectedElement) {
         return;
@@ -5018,8 +5028,11 @@ void NotationInteraction::splitSelectedMeasure()
 
     ChordRest* chordRest = toChordRest(selectedElement);
 
+    SplitJoinMeasure::SplitOptions options;
+    options.lineBreakBetween = systemBreak;
+
     startEdit(TranslatableString("undoableAction", "Split measure"));
-    SplitJoinMeasure::splitMeasure(score()->masterScore(), chordRest->tick());
+    SplitJoinMeasure::splitMeasure(score()->masterScore(), chordRest->tick(), options);
     apply();
 
     checkAndShowError();
@@ -6483,6 +6496,16 @@ void NotationInteraction::setChorusTagAtSelection()
     startEdit(TranslatableString("undoableAction", "Mark chorus start"));
     mu::engraving::hymnal::setChorusTag(score(), cr);
     apply();
+}
+
+void NotationInteraction::fillTitleFrameFromProperties()
+{
+    startEdit(TranslatableString("undoableAction", "Fill title frame from project properties"));
+    if (mu::engraving::hymnal::fillTitleFrameFromProperties(score())) {
+        apply();
+    } else {
+        rollback();
+    }
 }
 
 void NotationInteraction::realizeSelectedChordSymbols(bool literal, Voicing voicing, HarmonyDurationType durationType)

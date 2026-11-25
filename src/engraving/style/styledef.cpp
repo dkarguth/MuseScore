@@ -87,6 +87,8 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(lyricsMelismaAlign,                         Align(AlignH::LEFT, AlignV::BASELINE)),
     styleDef(lyricsJustifyWords,                         false),
     styleDef(lyricsJustifyMaxShift,                      1.0_sp),
+    styleDef(lyricsJustifyMinWordGap,                    0.75_sp),
+    styleDef(lyricsJustifyMaxWordGap,                    1.5_sp),
 
     styleDef(lyricsMelismaPad,                           0.20_sp),  // the empty space before a melisma line
 	styleDef(lyricsMelismaDotDiameter,                   0.24_sp),

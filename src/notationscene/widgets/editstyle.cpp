@@ -391,6 +391,8 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::lyricsAvoidBarlines, false, lyricsAvoidBarlines, resetLyricsAvoidBarlines },
         { StyleId::lyricsJustifyWords, false, lyricsJustifyWords, resetLyricsJustifyWords },
         { StyleId::lyricsJustifyMaxShift, false, lyricsJustifyMaxShift, resetLyricsJustifyMaxShift },
+        { StyleId::lyricsJustifyMinWordGap, false, lyricsJustifyMinWordGap, resetLyricsJustifyMinWordGap },
+        { StyleId::lyricsJustifyMaxWordGap, false, lyricsJustifyMaxWordGap, resetLyricsJustifyMaxWordGap },
         { StyleId::lyricsLimitDashCount, false, limitDashCount, 0 },
         { StyleId::lyricsMaxDashCount, false, lyricsMaxDashCount, resetLyricsMaxDashCount },
         { StyleId::lyricsCenterDashedSyllables, false, lyricsCenterDashedSyllables, lyricsResetCenterDashedSyllables },

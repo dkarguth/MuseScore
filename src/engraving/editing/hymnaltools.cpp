@@ -23,8 +23,11 @@
 #include "hymnaltools.h"
 
 #include "../dom/barline.h"
+#include "../dom/box.h"
 #include "../dom/chordrest.h"
 #include "../dom/factory.h"
+#include "../dom/jump.h"
+#include "../dom/marker.h"
 #include "../dom/layoutbreak.h"
 #include "../dom/lyrics.h"
 #include "../dom/masterscore.h"
@@ -35,6 +38,7 @@
 #include "../dom/repeatlist.h"
 #include "../dom/segment.h"
 #include "../dom/stafftext.h"
+#include "../dom/text.h"
 #include "../style/style.h"
 
 #include "global/io/buffer.h"
@@ -106,6 +110,74 @@ void setVerseTag(Score* score, Segment* s, int verse)
     tag->setVerseTag(verse);
     tag->setVisible(false);   // shown on screen with "Show invisible", never printed
     score->undoAddElement(tag);
+}
+
+bool fillTitleFrameFromProperties(Score* score)
+{
+    struct Field {
+        const char16_t* tag;
+        TextStyleType style;
+    };
+    static const Field fields[] = {
+        { u"workTitle", TextStyleType::TITLE },
+        { u"subtitle", TextStyleType::SUBTITLE },
+        { u"composer", TextStyleType::COMPOSER },
+        { u"lyricist", TextStyleType::LYRICIST },
+    };
+
+    MasterScore* master = score->masterScore();
+    bool anyValue = false;
+    for (const Field& f : fields) {
+        anyValue |= !master->metaTag(f.tag).trimmed().isEmpty();
+    }
+    if (!anyValue) {
+        return false;
+    }
+
+    // the title frame is the first vertical frame before the music
+    VBox* frame = nullptr;
+    for (MeasureBase* mb = score->first(); mb && !mb->isMeasure(); mb = mb->next()) {
+        if (mb->isVBox()) {
+            frame = toVBox(mb);
+            break;
+        }
+    }
+    if (!frame) {
+        MeasureBase* mb = score->insertBox(ElementType::VBOX, score->first());
+        if (!mb || !mb->isVBox()) {
+            return false;
+        }
+        frame = toVBox(mb);
+    }
+
+    bool changed = false;
+    for (const Field& f : fields) {
+        const String value = master->metaTag(f.tag).trimmed();
+        if (value.isEmpty()) {
+            continue;
+        }
+        TextBase* existing = nullptr;
+        for (EngravingItem* e : frame->el()) {
+            if (e->isText() && toTextBase(e)->textStyleType() == f.style) {
+                existing = toTextBase(e);
+                break;
+            }
+        }
+        if (existing) {
+            if (existing->plainText() != value) {
+                existing->undoChangeProperty(Pid::TEXT, TextBase::plainToXmlText(value));
+                changed = true;
+            }
+        } else {
+            Text* t = Factory::createText(frame, f.style);
+            t->setParent(frame);
+            t->setTrack(0);
+            t->setPlainText(value);
+            score->undoAddElement(t);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 void updateSlidesInfo(Score* score)
@@ -231,37 +303,98 @@ static bool hasPageOrLineBreak(const Measure* m)
     return m->pageBreak() || m->lineBreak() || m->sectionBreak();
 }
 
+//! A copy of `score` whose D.S./D.C. jumps that play to the end are made al Fine when the score has a
+//! Fine mark, or `score` itself if nothing needs changing. The caller deletes a copy.
+static MasterScore* fixJumpsToFine(MasterScore* score)
+{
+    auto needsFix = [](MasterScore* s, bool apply) {
+        bool hasFine = false;
+        std::vector<Jump*> jumps;
+        for (Measure* m = s->firstMeasure(); m; m = m->nextMeasure()) {
+            for (EngravingItem* e : m->el()) {
+                if (e->isMarker() && toMarker(e)->label() == u"fine") {
+                    hasFine = true;
+                } else if (e->isJump() && toJump(e)->playUntil() == u"end") {
+                    jumps.push_back(toJump(e));
+                }
+            }
+        }
+        if (!hasFine || jumps.empty()) {
+            return false;
+        }
+        if (apply) {
+            for (Jump* j : jumps) {
+                j->setPlayUntil(u"fine");
+            }
+            s->setPlaylistDirty();
+        }
+        return true;
+    };
+
+    if (!needsFix(score, false)) {
+        return score;
+    }
+    MasterScore* copy = score->clone();
+    needsFix(copy, true);
+    return copy;
+}
+
 MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
 {
     const bool expandWas = original->expandRepeats();
     const bool unroll = o.expandRepeats && hasRepeats(original);
 
-    // which time through a repeat each written-out measure is (0 = first time), by start tick
-    std::vector<std::pair<Fraction, int> > passStarts;
+    // Hymnals write "D.S." or "D.C." next to a "Fine" mark to mean D.S./D.C. al Fine. If the jump is set
+    // to play to the end although there is a Fine, write it out as al Fine (on a copy; the original stays)
+    MasterScore* source = original;
     if (unroll) {
-        original->setExpandRepeats(true);
+        source = fixJumpsToFine(original);
+    }
+
+    // for each written-out measure: start tick, which time through a repeat it is (0 = first time),
+    // and the tick of the measure it came from in the original
+    struct WrittenOut {
+        Fraction start;
+        int pass = 0;
+        Fraction sourceTick;
+    };
+    std::vector<WrittenOut> writtenOut;
+    if (unroll) {
+        source->setExpandRepeats(true);
         std::map<const Measure*, int> visits;
-        Fraction t = original->firstMeasure() ? original->firstMeasure()->tick() : Fraction(0, 1);
-        for (const RepeatSegment* rs : original->repeatList()) {
+        Fraction t = source->firstMeasure() ? source->firstMeasure()->tick() : Fraction(0, 1);
+        for (const RepeatSegment* rs : source->repeatList()) {
             for (const Measure* m : rs->measureList()) {
-                passStarts.push_back({ t, visits[m]++ });
+                writtenOut.push_back({ t, visits[m]++, m->tick() });
                 t += m->ticks();
             }
         }
     }
-    auto passAt = [&passStarts](const Fraction& tick) {
-        int pass = 0;
-        for (const auto& [start, p] : passStarts) {
-            if (start > tick) {
+    auto writtenOutAt = [&writtenOut](const Fraction& tick) {
+        WrittenOut found { tick, 0, tick };
+        for (const WrittenOut& w : writtenOut) {
+            if (w.start > tick) {
                 break;
             }
-            pass = p;
+            found = w;
         }
-        return pass;
+        return found;
     };
+    auto passAt = [&writtenOutAt](const Fraction& tick) {
+        return writtenOutAt(tick).pass;
+    };
+    auto sourceTickAt = [&writtenOutAt](const Fraction& tick) {
+        const WrittenOut w = writtenOutAt(tick);
+        return w.sourceTick + (tick - w.start);
+    };
+    const Fraction sourceChorusTick = chorusTick(source);
 
-    MasterScore* base = unroll ? original->unrollRepeats() : original->clone();
+    MasterScore* base = unroll ? source->unrollRepeats() : original->clone();
     original->setExpandRepeats(expandWas);
+    if (source != original) {
+        delete source;
+        source = nullptr;
+    }
 
     // song information for the slides metadata; the title frame may be removed below
     String title = original->metaTag(u"workTitle");
@@ -307,6 +440,8 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
     }
 
     if (o.removeBreaks) {
+        // without the breaks, "disable automatic system breaks" would put everything on one system
+        base->undoChangeStyleVal(Sid::onlyManualSystemBreaks, false);
         for (MeasureBase* mb = base->first(); mb; mb = mb->next()) {
             std::vector<EngravingItem*> breaks;
             for (EngravingItem* e : mb->el()) {
@@ -320,8 +455,37 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
         }
     }
 
+    // written-out repeats can contain the chorus tag more than once: the first one counts
+    {
+        std::vector<StaffText*> tags = allChorusTags(base);
+        for (size_t i = 1; i < tags.size(); ++i) {
+            base->undoRemoveElement(tags[i]);
+        }
+    }
+
     // the chorus is moved to the end, so it must start on a measure boundary
     Fraction ctick = chorusTick(base);
+
+    // Measures of the verse that are repeated inside the chorus (e.g. D.S. back into the verse) are sung
+    // to other words, usually printed as text: clear their verse lyrics, to be entered by hand
+    if (unroll && ctick >= Fraction(0, 1) && sourceChorusTick >= Fraction(0, 1)) {
+        std::vector<Lyrics*> toRemove;
+        for (Segment* s = base->tick2segment(ctick, true, SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+            if (sourceTickAt(s->tick()) >= sourceChorusTick) {
+                continue;
+            }
+            for (EngravingItem* e : s->elist()) {
+                if (e && e->isChordRest()) {
+                    for (Lyrics* l : toChordRest(e)->lyrics()) {
+                        toRemove.push_back(l);
+                    }
+                }
+            }
+        }
+        for (Lyrics* l : toRemove) {
+            base->undoRemoveElement(l);
+        }
+    }
     if (ctick > Fraction(0, 1)) {
         const Measure* m = base->tick2measure(ctick);
         if (m && m->tick() != ctick) {
@@ -483,6 +647,24 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
     if (o.lyricsBold) {
         base->undoChangeStyleVal(Sid::lyricsOddFontStyle, int(FontStyle::Bold));
         base->undoChangeStyleVal(Sid::lyricsEvenFontStyle, int(FontStyle::Bold));
+    }
+
+    // manual lyric nudges made for the page layout don't fit the slide layout: let the
+    // automatic placement (and word reflow) handle them
+    for (Segment* s = base->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+        for (EngravingItem* e : s->elist()) {
+            if (!e || !e->isChordRest()) {
+                continue;
+            }
+            for (Lyrics* l : toChordRest(e)->lyrics()) {
+                if (l->propertyFlags(Pid::OFFSET) == PropertyFlags::UNSTYLED) {
+                    l->undoResetProperty(Pid::OFFSET);
+                }
+                if (!l->autoplace()) {
+                    l->undoChangeProperty(Pid::AUTOPLACE, true);
+                }
+            }
+        }
     }
 
     base->endCmd();

@@ -55,9 +55,14 @@ void ApplicationActionController::init()
         bool isAllInstances = args.count() > 0 ? args.arg<bool>(0) : true;
 
         // File > Quit in the window of a slides score (made with Tools > Convert to slides) closes just
-        // that window, so the score it was made from stays open
-        if (args.count() == 0 && isSlidesScoreWindow() && multiwindowsProvider()->windowCount() > 1) {
-            isAllInstances = false;
+        // that window, so the score it was made from stays open. (If it is the only window, quitting
+        // this window quits MuseScore anyway.)
+        if (args.count() == 0) {
+            const bool slidesWindow = isSlidesScoreWindow();
+            LOGI() << "quit: slides score window: " << slidesWindow << ", windows: " << multiwindowsProvider()->windowCount();
+            if (slidesWindow) {
+                isAllInstances = false;
+            }
         }
         muse::io::path_t installatorPath = args.count() > 1 ? args.arg<muse::io::path_t>(1) : "";
 
@@ -234,8 +239,14 @@ bool ApplicationActionController::onDropEvent(QDropEvent* event)
 bool ApplicationActionController::isSlidesScoreWindow() const
 {
     const project::INotationProjectPtr project = globalContext()->currentProject();
+    if (!project) {
+        LOGI() << "quit: no current project";
+        return false;
+    }
     // "slidesFormat" is the score property written by the slides converter (see engraving/editing/hymnaltools.h)
-    return project && project->metaInfo().additionalTags.contains(QStringLiteral("slidesFormat"));
+    const QVariantMap tags = project->metaInfo().additionalTags;
+    LOGI() << "quit: score properties: " << tags.keys().join(u',');
+    return tags.contains(QStringLiteral("slidesFormat"));
 }
 
 bool ApplicationActionController::quit(bool isAllInstances, const muse::io::path_t& installerPath)

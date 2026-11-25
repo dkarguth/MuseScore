@@ -456,6 +456,12 @@ const UiActionList NotationUiActions::s_actions = {
              TranslatableString("action", "Mark &chorus start"),
              TranslatableString("action", "Mark where the verses end and the chorus begins (at the selected note or rest)")
              ),
+    UiAction("fill-title-frame",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Fill &title frame from project properties"),
+             TranslatableString("action", "Set the title, subtitle, composer and lyricist texts from File > Project properties")
+             ),
     UiAction("convert-to-slides",
              mu::context::UiCtxProjectOpened,
              mu::context::CTX_NOTATION_OPENED,
@@ -710,6 +716,12 @@ const UiActionList NotationUiActions::s_actions = {
              mu::context::CTX_NOTATION_OPENED,
              TranslatableString("action", "&Split measure before selected note/rest"),
              TranslatableString("action", "Split measure before selected note/rest")
+             ),
+    UiAction("split-measure-system-break",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Split measure before selected note/rest and add system &break"),
+             TranslatableString("action", "Split measure before selected note/rest and start a new system there")
              ),
     UiAction("split-measures-at",
              mu::context::UiCtxProjectOpened,

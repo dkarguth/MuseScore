@@ -65,6 +65,7 @@ public:
     Q_INVOKABLE void newProperty();
     Q_INVOKABLE void deleteProperty(int index);
     Q_INVOKABLE void saveProperties();
+    Q_INVOKABLE void saveAndFillTitleFrame();
     Q_INVOKABLE void openFileLocation();
 
 signals:

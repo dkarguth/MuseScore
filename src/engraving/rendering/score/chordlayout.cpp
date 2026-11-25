@@ -2097,7 +2097,11 @@ void ChordLayout::calculateChordOffsets(Segment* segment, staff_idx_t staffIdx, 
                     // hide one set of dots
                     // Hide the small augmentation dot if present
                     bool onLine = !(previousNote->line() & 1);
-                    if (prevChordSmall) {
+                    if (previousNote->visible() != n->visible()) {
+                        // one head is invisible (e.g. a double stem showing a single head): keep the
+                        // dots of the visible one
+                        (previousNote->visible() ? n : previousNote)->setDotsHidden(true);
+                    } else if (prevChordSmall) {
                         previousNote->setDotsHidden(true);
                     } else if (nChordSmall) {
                         n->setDotsHidden(true);

@@ -178,7 +178,20 @@ void WindowView::showView()
         return;
     }
 
-    const QRect geometry = viewGeometry();
+    QRect geometry = viewGeometry();
+
+    // Apply the final size (incl. the content's margins) before the window is mapped. Resizing
+    // right after mapping races with some X11 window managers (e.g. fvwm): the frame gets the
+    // new size but the client window keeps the old one, while Qt renders for the new size, so
+    // the contents appear shifted up and to the left and are cut off.
+    if (const QQuickItem* item = m_view->rootObject()) {
+        const QSize implicitSize(item->implicitWidth(), item->implicitHeight());
+        if (!implicitSize.isEmpty()) {
+            updateSize(implicitSize);
+            geometry.setSize(m_resizable ? geometry.size().expandedTo(implicitSize) : implicitSize);
+        }
+    }
+
     m_view->setGeometry(geometry);
 
     QScreen* screen = resolveScreen();

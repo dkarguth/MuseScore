@@ -118,5 +118,10 @@ inline constexpr const char16_t* SLIDES_PAGES_TAG = u"slidesPages";
 
 //! Recomputes the slides metadata from the current layout. Does nothing for scores without slides metadata.
 void updateSlidesInfo(Score* score);
+
+//! Fills the title, subtitle, composer and lyricist texts of the title frame from the score's
+//! metadata (File > Project properties), creating the frame and texts as needed. Empty
+//! properties leave the score alone. Must be called inside a command. Returns true if anything changed.
+bool fillTitleFrameFromProperties(Score* score);
 }
 }

@@ -103,8 +103,10 @@ MasterScore::MasterScore(const muse::modularity::ContextPtr& iocCtx, const MStyl
 
 MasterScore::~MasterScore()
 {
-    if (m_project.lock()) {
-        m_project.lock()->m_masterScore = nullptr;
+    // Only the project's own score detaches itself: a clone() shares the project of the score it was
+    // copied from, and deleting the clone must not leave that project without its score
+    if (std::shared_ptr<EngravingProject> project = m_project.lock(); project && project->m_masterScore == this) {
+        project->m_masterScore = nullptr;
     }
 
     delete m_expandedRepeatList;

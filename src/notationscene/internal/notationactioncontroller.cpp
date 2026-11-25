@@ -278,6 +278,7 @@ void NotationActionController::init()
     registerAction("make-into-system", &Interaction::makeIntoSystem);
 
     registerAction("split-measure", &Interaction::splitSelectedMeasure);
+    registerAction("split-measure-system-break", &Interaction::splitSelectedMeasureWithSystemBreak);
     registerAction("split-measures-at", &Controller::openSplitMeasuresDialog);
     registerAction("join-measures", &Interaction::joinSelectedMeasures);
 
@@ -388,6 +389,7 @@ void NotationActionController::init()
     registerAction("implode-identical-rests", &Interaction::implodeIdenticalRests, &Controller::hasSelection);
     registerAction("double-stem", &Interaction::doubleStemSelection, &Controller::hasSelection);
     registerAction("mark-chorus-start", &Interaction::setChorusTagAtSelection, &Controller::hasSelection);
+    registerAction("fill-title-frame", &Interaction::fillTitleFrameFromProperties);
     registerAction("convert-to-slides", [this]() { interactive()->open("musescore://notation/convertslides"); });
     registerAction("toggle-break-beams", [this]() {
         if (INotationNoteInputPtr noteInput = currentNotationNoteInput()) {

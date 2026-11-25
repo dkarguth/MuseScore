@@ -54,7 +54,9 @@
 #include "bracket.h"
 #include "breath.h"
 #include "capo.h"
+#include "accidental.h"
 #include "chord.h"
+#include "notedot.h"
 #include "clef.h"
 #include "dynamic.h"
 #include "excerpt.h"
@@ -5648,6 +5650,7 @@ void Score::cmdDoubleStem()
     std::vector<std::pair<Chord*, Note*> > addedNotes;                  // chord -> duplicate added to it
     std::set<std::pair<Measure*, track_idx_t> > emptyDestinations;
     std::vector<Note*> notesToReselect;
+    std::vector<Chord*> doubledChords;
 
     for (Chord* chord : chords) {
         const voice_idx_t dstVoice = chord->voice() ^ 1;
@@ -5684,6 +5687,7 @@ void Score::cmdDoubleStem()
             emptyDestinations.insert({ m, dstTrack });
         }
         notesToMove[dstVoice].push_back(noteToMove);
+        doubledChords.push_back(chord);
     }
 
     for (auto& [dstVoice, notes] : notesToMove) {
@@ -5738,11 +5742,46 @@ void Score::cmdDoubleStem()
         if (!copy) {
             continue;   // not moved
         }
+
+        // Only one of the two unison heads is shown: the one on the down stem (the other voice's copy
+        // when the original is in voice 1), so shape-note heads that are drawn differently for up and
+        // down stems (e.g. "fa") appear in their down-stem shape. The hidden note keeps its stem (and tie).
+        // With exactly one of the two heads invisible, layout shares them instead of offsetting them.
+        Note* upNote = orig->chord()->voice() % 2 == 0 ? orig : copy;
+        Note* downNote = upNote == orig ? copy : orig;
+        auto setHeadVisible = [](Note* n, bool visible) {
+            if (n->visible() != visible) {
+                n->undoChangeProperty(Pid::VISIBLE, visible);
+            }
+            for (NoteDot* dot : n->dots()) {
+                if (dot->visible() != visible) {
+                    dot->undoChangeProperty(Pid::VISIBLE, visible);
+                }
+            }
+            if (Accidental* acc = n->accidental(); acc && acc->visible() != visible) {
+                acc->undoChangeProperty(Pid::VISIBLE, visible);
+            }
+        };
+        setHeadVisible(upNote, false);
+        setHeadVisible(downNote, true);
+
         if (Tie* t = orig->tieFor(); t && !t->isPartialTie() && t->endNote()) {
             addTie(copy, counterpart(t->endNote()));
         }
         if (Tie* t = orig->tieBack(); t && !t->isPartialTie() && t->startNote()) {
             addTie(counterpart(t->startNote()), copy);
+        }
+    }
+
+    // the stem in the other voice is beamed like the original (e.g. unbeamed eighths stay unbeamed)
+    for (Chord* chord : doubledChords) {
+        if (!chord->segment()) {
+            continue;
+        }
+        const track_idx_t track = chord->staffIdx() * VOICES + (chord->voice() ^ 1);
+        EngravingItem* e = chord->segment()->element(track);
+        if (e && e->isChord() && toChord(e)->beamMode() != chord->beamMode()) {
+            e->undoChangeProperty(Pid::BEAM_MODE, chord->beamMode());
         }
     }
 

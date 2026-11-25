@@ -144,6 +144,7 @@ public:
     MOCK_METHOD(void, moveElementAnchors, (QKeyEvent*), (override));
 
     MOCK_METHOD(void, splitSelectedMeasure, (), (override));
+    MOCK_METHOD(void, splitSelectedMeasureWithSystemBreak, (), (override));
     MOCK_METHOD(void, splitSelectedMeasuresAt, (const Fraction&, bool, bool, bool), (override));
     MOCK_METHOD(void, joinSelectedMeasures, (), (override));
 
@@ -219,6 +220,7 @@ public:
     MOCK_METHOD(void, implodeIdenticalRests, (), (override));
     MOCK_METHOD(void, doubleStemSelection, (), (override));
     MOCK_METHOD(void, setChorusTagAtSelection, (), (override));
+    MOCK_METHOD(void, fillTitleFrameFromProperties, (), (override));
 
     MOCK_METHOD(void, realizeSelectedChordSymbols, (bool, Voicing, HarmonyDurationType), (override));
     MOCK_METHOD(void, extendToNextNote, (), (override));

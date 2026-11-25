@@ -99,6 +99,8 @@ enum class Sid : short {
     lyricsMelismaAlign,
     lyricsJustifyWords,
     lyricsJustifyMaxShift,
+    lyricsJustifyMinWordGap,
+    lyricsJustifyMaxWordGap,
     lyricsMelismaPad,
 	lyricsMelismaDotDiameter,
 	lyricsMelismaDotSpacing,
