@@ -766,6 +766,17 @@ void SingleDraw::draw(const BarLine* item, Painter* painter, const PaintOptions&
     }
     break;
 
+    case BarLineType::BLANK: {
+        // Nothing is printed; draw a faint placeholder (e.g. for the palette icon)
+        if (opt.isPrinting) {
+            break;
+        }
+        double lw = item->style().styleMM(Sid::barWidth) * item->mag();
+        painter->setPen(Pen(item->curColor(false, opt), lw, PenStyle::DashLine, PenCapStyle::FlatCap));
+        painter->drawLine(LineF(lw * .5, ldata->y1, lw * .5, ldata->y2));
+    }
+    break;
+
     case BarLineType::DOUBLE_HEAVY: {
         double lw2 = item->style().styleMM(Sid::endBarWidth) * item->mag();
         painter->setPen(Pen(item->curColor(opt), lw2, PenStyle::SolidLine, PenCapStyle::FlatCap));

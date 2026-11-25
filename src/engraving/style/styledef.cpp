@@ -85,6 +85,8 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(lyricsAlignVerseNumber,                     true),
     styleDef(lyricsLineThickness,                        0.1_sp),
     styleDef(lyricsMelismaAlign,                         Align(AlignH::LEFT, AlignV::BASELINE)),
+    styleDef(lyricsJustifyWords,                         false),
+    styleDef(lyricsJustifyMaxShift,                      1.0_sp),
 
     styleDef(lyricsMelismaPad,                           0.20_sp),  // the empty space before a melisma line
 	styleDef(lyricsMelismaDotDiameter,                   0.24_sp),
@@ -216,6 +218,7 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(timeSigAcrossY,                             0.0_sp),
 
     styleDef(useStraightNoteFlags,                       false),
+    styleDef(stemDirectionByVoice,                       false),
     styleDef(stemWidth,                                  0.10_sp),
     styleDef(shortenStem,                                true),
     styleDef(stemLength,                                 PropertyValue(3.5)),
@@ -279,6 +282,7 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(articulationKeepTogether,                   true),
     styleDef(trillAlwaysShowCueNote,                  false),
     styleDef(lastSystemFillLimit,                        PropertyValue(0.3)),
+    styleDef(onlyManualSystemBreaks,                     false),
 
     styleDef(hairpinPlacement,                           PlacementV::BELOW),
     styleDef(hairpinPosAbove,                            PointF(0.0, -1.75)),
@@ -490,6 +494,7 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(barlineBeforeSigChange,                     false),
     styleDef(doubleBarlineBeforeKeySig,                  false),
     styleDef(doubleBarlineBeforeTimeSig,                 false),
+    styleDef(openBarlineAfterPartialMeasureAtSystemEnd,  false),
     styleDef(swingRatio,                                 PropertyValue(60)),
     styleDef(swingUnit,                                  PropertyValue(String())),
     styleDef(chordSymbolSpelling,                        NoteSpellingType::STANDARD),

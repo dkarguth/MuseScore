@@ -59,6 +59,9 @@ static const Settings::Key USE_NOTE_INPUT_CURSOR_IN_INPUT_BY_DURATION(module_nam
 
 static const Settings::Key THIN_NOTE_INPUT_CURSOR(module_name, "ui/canvas/thinNoteInputCursor");
 
+static const Settings::Key LYRICS_SHIFT_SPACE_MOVES_BACK(module_name, "ui/canvas/lyricsShiftSpaceMovesBack");
+static const Settings::Key SHOW_TEXT_STYLE_POPUP_FOR_LYRICS(module_name, "ui/canvas/showTextStylePopupForLyrics");
+
 static const Settings::Key SELECTION_PROXIMITY(module_name, "ui/canvas/misc/selectionProximity");
 
 static const Settings::Key DEFAULT_ZOOM_TYPE(module_name, "ui/canvas/zoomDefaultType");
@@ -189,6 +192,16 @@ void NotationConfiguration::init()
     });
 
     settings()->setDefaultValue(THIN_NOTE_INPUT_CURSOR, Val(false)); // accessible via DevTools/Settings
+
+    settings()->setDefaultValue(LYRICS_SHIFT_SPACE_MOVES_BACK, Val(true));
+    settings()->valueChanged(LYRICS_SHIFT_SPACE_MOVES_BACK).onReceive(nullptr, [this](const Val&) {
+        m_lyricsShiftSpaceMovesBackChanged.notify();
+    });
+
+    settings()->setDefaultValue(SHOW_TEXT_STYLE_POPUP_FOR_LYRICS, Val(true));
+    settings()->valueChanged(SHOW_TEXT_STYLE_POPUP_FOR_LYRICS).onReceive(nullptr, [this](const Val&) {
+        m_showTextStylePopupForLyricsChanged.notify();
+    });
 
     settings()->setDefaultValue(FOREGROUND_WALLPAPER_PATH, Val());
     settings()->valueChanged(FOREGROUND_WALLPAPER_PATH).onReceive(nullptr, [this](const Val&) {
@@ -617,6 +630,36 @@ void NotationConfiguration::setUseNoteInputCursorInInputByDuration(bool use)
 muse::async::Notification NotationConfiguration::useNoteInputCursorInInputByDurationChanged() const
 {
     return m_useNoteInputCursorInInputByDurationChanged;
+}
+
+bool NotationConfiguration::lyricsShiftSpaceMovesBack() const
+{
+    return settings()->value(LYRICS_SHIFT_SPACE_MOVES_BACK).toBool();
+}
+
+void NotationConfiguration::setLyricsShiftSpaceMovesBack(bool value)
+{
+    settings()->setSharedValue(LYRICS_SHIFT_SPACE_MOVES_BACK, Val(value));
+}
+
+muse::async::Notification NotationConfiguration::lyricsShiftSpaceMovesBackChanged() const
+{
+    return m_lyricsShiftSpaceMovesBackChanged;
+}
+
+bool NotationConfiguration::showTextStylePopupForLyrics() const
+{
+    return settings()->value(SHOW_TEXT_STYLE_POPUP_FOR_LYRICS).toBool();
+}
+
+void NotationConfiguration::setShowTextStylePopupForLyrics(bool value)
+{
+    settings()->setSharedValue(SHOW_TEXT_STYLE_POPUP_FOR_LYRICS, Val(value));
+}
+
+muse::async::Notification NotationConfiguration::showTextStylePopupForLyricsChanged() const
+{
+    return m_showTextStylePopupForLyricsChanged;
 }
 
 int NotationConfiguration::selectionProximity() const

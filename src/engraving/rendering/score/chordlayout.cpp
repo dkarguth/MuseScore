@@ -1582,6 +1582,10 @@ void ChordLayout::computeUp(const Chord* item, Chord::LayoutData* ldata, const L
     }
 
     bool staffHasMultipleVoices = item->measure()->hasVoices(item->staffIdx(), item->tick(), item->actualTicks());
+    if (std::optional<bool> styleUp = stemUpByVoiceStyle(item, item->track(), item->tick(), staffHasMultipleVoices)) {
+        ldata->up = *styleUp;
+        return;
+    }
     if (staffHasMultipleVoices) {
         bool isTrackEven = item->track() % 2 == 0;
         ldata->up = isTrackEven;
@@ -1603,6 +1607,24 @@ void ChordLayout::computeUp(const Chord* item, Chord::LayoutData* ldata, const L
     std::vector<int> distances = item->noteDistances();
     int direction = ChordLayout::computeAutoStemDirection(distances);
     ldata->up = direction > 0;
+}
+
+std::optional<bool> ChordLayout::stemUpByVoiceStyle(const EngravingItem* item, track_idx_t track, const Fraction& tick,
+                                                    bool staffHasMultipleVoices)
+{
+    if (!item->style().styleB(Sid::stemDirectionByVoice)) {
+        return std::nullopt;
+    }
+    const Staff* staff = item->staff();
+    if (!staff) {
+        return std::nullopt;
+    }
+    const ClefType clef = staff->clef(tick);
+    const bool isBassClefStaff = clef >= ClefType::F && clef <= ClefType::F_19C;
+    if (!isBassClefStaff || staffHasMultipleVoices) {
+        return track % 2 == 0;
+    }
+    return false;
 }
 
 void ChordLayout::computeUp(ChordRest* item, const LayoutContext& ctx)

@@ -422,6 +422,7 @@ enum class BarLineType {
     REVERSE_FINALE   = BarLineType::REVERSE_END,
     HEAVY            = 0x200,
     DOUBLE_HEAVY     = 0x400,
+    BLANK            = 0x800,
 };
 
 constexpr BarLineType operator|(BarLineType t1, BarLineType t2)

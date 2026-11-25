@@ -236,6 +236,8 @@ void BeamLayout::layout1(Beam* item, LayoutContext& ctx)
     ChordRest* firstNote = item->elements().front();
     Measure* measure = firstNote->measure();
     bool hasMultipleVoices = measure->hasVoices(firstNote->staffIdx(), item->tick(), item->ticks());
+    const std::optional<bool> styleUp = ChordLayout::stemUpByVoiceStyle(firstNote, firstNote->track(), item->tick(),
+                                                                        hasMultipleVoices);
     if (computeUpForMovedCross(item)) {
     } else if (item->direction() != DirectionV::AUTO) {
         item->setUp(item->direction() == DirectionV::UP);
@@ -243,6 +245,8 @@ void BeamLayout::layout1(Beam* item, LayoutContext& ctx)
         item->setUp(false);
     } else if (item->minCRMove() < 0) {
         item->setUp(true);
+    } else if (styleUp) {
+        item->setUp(*styleUp);
     } else if (item->isGrace()) {
         if (hasMultipleVoices) {
             item->setUp(firstNote->track() % 2 == 0);

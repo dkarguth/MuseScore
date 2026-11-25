@@ -106,6 +106,14 @@ void NoteInputPreferencesModel::load()
     engravingConfiguration()->autoUpdateFretboardDiagramsChanged().onReceive(this, [this](bool value) {
         emit autoUpdateFretboardDiagramsChanged(value);
     });
+
+    notationConfiguration()->lyricsShiftSpaceMovesBackChanged().onNotify(this, [this]() {
+        emit lyricsShiftSpaceMovesBackChanged(lyricsShiftSpaceMovesBack());
+    });
+
+    notationConfiguration()->showTextStylePopupForLyricsChanged().onNotify(this, [this]() {
+        emit showTextStylePopupForLyricsChanged(showTextStylePopupForLyrics());
+    });
 }
 
 QVariantList NoteInputPreferencesModel::noteInputMethods() const
@@ -396,4 +404,32 @@ void NoteInputPreferencesModel::setAutoUpdateFretboardDiagrams(bool value)
     }
 
     engravingConfiguration()->setAutoUpdateFretboardDiagrams(value);
+}
+
+bool NoteInputPreferencesModel::lyricsShiftSpaceMovesBack() const
+{
+    return notationConfiguration()->lyricsShiftSpaceMovesBack();
+}
+
+void NoteInputPreferencesModel::setLyricsShiftSpaceMovesBack(bool value)
+{
+    if (value == lyricsShiftSpaceMovesBack()) {
+        return;
+    }
+
+    notationConfiguration()->setLyricsShiftSpaceMovesBack(value);
+}
+
+bool NoteInputPreferencesModel::showTextStylePopupForLyrics() const
+{
+    return notationConfiguration()->showTextStylePopupForLyrics();
+}
+
+void NoteInputPreferencesModel::setShowTextStylePopupForLyrics(bool value)
+{
+    if (value == showTextStylePopupForLyrics()) {
+        return;
+    }
+
+    notationConfiguration()->setShowTextStylePopupForLyrics(value);
 }

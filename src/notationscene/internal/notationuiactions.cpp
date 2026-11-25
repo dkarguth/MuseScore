@@ -348,6 +348,12 @@ const UiActionList NotationUiActions::s_actions = {
              TranslatableString("action", "Paste special"),
              TranslatableString("action", "Paste special")
              ),
+    UiAction("notation-paste-measure-layout",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_FOCUSED,
+             TranslatableString("action", "Paste with &measure layout"),
+             TranslatableString("action", "Paste with measure layout (lengths and breaks)")
+             ),
     UiAction("notation-swap",
              mu::context::UiCtxProjectOpened,
              mu::context::CTX_NOTATION_FOCUSED,
@@ -437,6 +443,30 @@ const UiActionList NotationUiActions::s_actions = {
              mu::context::CTX_NOTATION_OPENED,
              TranslatableString("action", "&Implode"),
              TranslatableString("action", "Implode")
+             ),
+    UiAction("implode-identical-rests",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Implode identical &rests"),
+             TranslatableString("action", "Merge rests of equal position and duration in voices 2–4 into the voice 1 rest")
+             ),
+    UiAction("mark-chorus-start",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_FOCUSED,
+             TranslatableString("action", "Mark &chorus start"),
+             TranslatableString("action", "Mark where the verses end and the chorus begins (at the selected note or rest)")
+             ),
+    UiAction("convert-to-slides",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Convert to s&lides…"),
+             TranslatableString("action", "Convert this page score into a new score sized for slides")
+             ),
+    UiAction("double-stem",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_FOCUSED,
+             TranslatableString("action", "&Double stem"),
+             TranslatableString("action", "Double stem: give the selected note or two-note chord both an up stem and a down stem")
              ),
     UiAction("add-fretboard-diagram",
              mu::context::UiCtxProjectOpened,
@@ -680,6 +710,12 @@ const UiActionList NotationUiActions::s_actions = {
              mu::context::CTX_NOTATION_OPENED,
              TranslatableString("action", "&Split measure before selected note/rest"),
              TranslatableString("action", "Split measure before selected note/rest")
+             ),
+    UiAction("split-measures-at",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Split measures &at position…"),
+             TranslatableString("action", "Split selected measures at a position")
              ),
     UiAction("join-measures",
              mu::context::UiCtxProjectOpened,
@@ -2426,6 +2462,13 @@ const UiActionList NotationUiActions::s_actions = {
              TranslatableString("action", "Toggle accidental: double-sharp"),
              IconCode::Code::SHARP_DOUBLE
              ),
+    UiAction("toggle-break-beams",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Break beams"),
+             TranslatableString("action", "Toggle break beams: notes entered while on are not beamed"),
+             IconCode::Code::BEAM_NONE
+             ),
     UiAction("tie",
              mu::context::UiCtxProjectOpened,
              mu::context::CTX_NOTATION_OPENED,
@@ -2514,6 +2557,30 @@ const UiActionList NotationUiActions::s_actions = {
              TranslatableString("action", "Voice 4"),
              TranslatableString("action", "Use voice 4"),
              IconCode::Code::VOICE_4
+             ),
+    UiAction("note-input-voice-1",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Enter notes in voice 1"),
+             TranslatableString("action", "Start note input in voice 1 at the selection, without moving the selected notes")
+             ),
+    UiAction("note-input-voice-2",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Enter notes in voice 2"),
+             TranslatableString("action", "Start note input in voice 2 at the selection, without moving the selected notes")
+             ),
+    UiAction("note-input-voice-3",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Enter notes in voice 3"),
+             TranslatableString("action", "Start note input in voice 3 at the selection, without moving the selected notes")
+             ),
+    UiAction("note-input-voice-4",
+             mu::context::UiCtxProjectOpened,
+             mu::context::CTX_NOTATION_OPENED,
+             TranslatableString("action", "Enter notes in voice 4"),
+             TranslatableString("action", "Start note input in voice 4 at the selection, without moving the selected notes")
              ),
     UiAction("voice-assignment-all-in-instrument",
              mu::context::UiCtxProjectOpened,
@@ -3098,6 +3165,7 @@ const muse::ui::ToolConfig& NotationUiActions::defaultNoteInputBarConfig()
             { "", true },
             { "cross-staff-beaming", false },
             { "tuplet", true },
+            { "toggle-break-beams", true },
             { "flip", true },
             { "", true },
             { "voice-1", true },

@@ -92,6 +92,14 @@ public:
     MOCK_METHOD(void, setUseNoteInputCursorInInputByDuration, (bool), (override));
     MOCK_METHOD(muse::async::Notification, useNoteInputCursorInInputByDurationChanged, (), (const, override));
 
+    MOCK_METHOD(bool, lyricsShiftSpaceMovesBack, (), (const, override));
+    MOCK_METHOD(void, setLyricsShiftSpaceMovesBack, (bool), (override));
+    MOCK_METHOD(muse::async::Notification, lyricsShiftSpaceMovesBackChanged, (), (const, override));
+
+    MOCK_METHOD(bool, showTextStylePopupForLyrics, (), (const, override));
+    MOCK_METHOD(void, setShowTextStylePopupForLyrics, (bool), (override));
+    MOCK_METHOD(muse::async::Notification, showTextStylePopupForLyricsChanged, (), (const, override));
+
     MOCK_METHOD(int, selectionProximity, (), (const, override));
     MOCK_METHOD(void, setSelectionProximity, (int), (override));
     MOCK_METHOD(muse::async::Channel<int>, selectionProximityChanged, (), (const, override));

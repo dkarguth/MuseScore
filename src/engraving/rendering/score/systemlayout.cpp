@@ -203,7 +203,10 @@ System* SystemLayout::collectSystem(LayoutContext& ctx)
             return system;
         }
 
-        bool doBreak = !systemLock && system->measures().size() > 1 && curSysWidth > targetSystemWidth
+        // With onlyManualSystemBreaks, systems end only at line/page/section breaks (or system locks);
+        // an overfull system is squeezed below instead of being broken
+        bool doBreak = !systemLock && !ctx.conf().styleB(Sid::onlyManualSystemBreaks)
+                       && system->measures().size() > 1 && curSysWidth > targetSystemWidth
                        && !ctx.state().prevMeasure()->noBreak();
         if (doBreak) {
             breakMeasure = ctx.mutState().curMeasure();
@@ -922,6 +925,9 @@ void SystemLayout::layoutLyrics(const ElementsToLayout& elements, LayoutContext&
     // TODO: find way to optimize this and only layout where necessary.
     Fraction stick = system->measures().front()->tick();
     Fraction etick = system->measures().back()->endTick();
+
+    // must run before dashes and melisma lines are laid out, since they attach to the lyrics
+    LyricsLayout::justifyWords(system, ctx);
 
     for (Spanner* sp : elements.partialLyricsLines) {
         TLayout::layoutSystem(sp, system, ctx);

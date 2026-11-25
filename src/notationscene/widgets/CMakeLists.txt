@@ -43,6 +43,10 @@ target_sources(notationscene PRIVATE
     fontStyleSelect.h
     measureproperties.cpp
     measureproperties.h
+    slidesdialog.cpp
+    slidesdialog.h
+    splitmeasuresdialog.cpp
+    splitmeasuresdialog.h
     offsetSelect.cpp
     offsetSelect.h
     pagesettings.cpp

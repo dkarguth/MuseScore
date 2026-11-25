@@ -62,6 +62,8 @@ MeasurePropertiesDialog::MeasurePropertiesDialog(QWidget* parent)
     connect(buttonBox, &QDialogButtonBox::clicked, this, &MeasurePropertiesDialog::bboxClicked);
     connect(nextButton, &QToolButton::clicked, this, &MeasurePropertiesDialog::gotoNextMeasure);
     connect(previousButton, &QToolButton::clicked, this, &MeasurePropertiesDialog::gotoPreviousMeasure);
+    connect(actualZ, &QSpinBox::valueChanged, this, [this]() { m_lenEdited = true; });
+    connect(actualN, &QComboBox::activated, this, [this]() { m_lenEdited = true; });
 
     if (qApp->layoutDirection() == Qt::LayoutDirection::RightToLeft) {
         horizontalLayout_2->removeWidget(nextButton);
@@ -87,6 +89,26 @@ void MeasurePropertiesDialog::initMeasure()
 
     IF_ASSERT_FAILED(measure) {
         return;
+    }
+
+    // A range spanning several measures: edit all of them at once
+    INotationSelectionPtr selection = m_notation->interaction()->selection();
+    if (selection->isRange()) {
+        INotationSelectionRange::MeasureRange range = selection->range()->measureRange();
+        if (range.startMeasure && range.endMeasure && range.startMeasure != range.endMeasure) {
+            mu::engraving::Score* score = range.startMeasure->score();
+            const mu::engraving::Fraction endTick = range.endMeasure->endTick();
+            for (mu::engraving::Measure* m = score->tick2measure(range.startMeasure->tick()); m && m->tick() < endTick;
+                 m = m->nextMeasure()) {
+                m_rangeMeasures.push_back(m);
+            }
+            m_rangeStaffStart = selection->range()->startStaffIndex();
+            m_rangeStaffEnd = selection->range()->endStaffIndex();
+        }
+    }
+
+    if (isMultiMeasure()) {
+        measure = m_rangeMeasures.front();
     }
 
     setMeasure(measure);
@@ -172,12 +194,22 @@ bool MeasurePropertiesDialog::eventFilter(QObject* obj, QEvent* event)
 void MeasurePropertiesDialog::setMeasure(mu::engraving::Measure* measure)
 {
     m_measure = measure;
-    nextButton->setEnabled(m_measure->nextMeasure() != 0);
-    previousButton->setEnabled(m_measure->prevMeasure() != 0);
 
-    setWindowTitle(muse::qtrc("notation/measureproperties", "Properties for measure %1").arg(m_measure->no() + 1));
-    m_notation->interaction()->clearSelection();
-    m_notation->interaction()->select({ m_measure }, mu::engraving::SelectType::ADD, 0);
+    if (isMultiMeasure()) {
+        // Values shown are those of the first measure; navigation doesn't apply
+        nextButton->setVisible(false);
+        previousButton->setVisible(false);
+        setWindowTitle(muse::qtrc("notation/measureproperties", "Properties for measures %1–%2")
+                       .arg(m_rangeMeasures.front()->no() + 1)
+                       .arg(m_rangeMeasures.back()->no() + 1));
+    } else {
+        nextButton->setEnabled(m_measure->nextMeasure() != 0);
+        previousButton->setEnabled(m_measure->prevMeasure() != 0);
+
+        setWindowTitle(muse::qtrc("notation/measureproperties", "Properties for measure %1").arg(m_measure->no() + 1));
+        m_notation->interaction()->clearSelection();
+        m_notation->interaction()->select({ m_measure }, mu::engraving::SelectType::ADD, 0);
+    }
 
     actualZ->setValue(m_measure->ticks().numerator());
     int index = actualN->findText(QString::number(m_measure->ticks().denominator()));
@@ -236,6 +268,9 @@ void MeasurePropertiesDialog::setMeasure(mu::engraving::Measure* measure)
     connect(staves, &QTableWidget::itemChanged, this, [&itemAccessibleText](QTableWidgetItem* item){
         item->setData(Qt::AccessibleTextRole, itemAccessibleText(item));
     });
+
+    m_initialValues = currentValues();
+    m_lenEdited = false;
 }
 
 //---------------------------------------------------------
@@ -302,6 +337,85 @@ int MeasurePropertiesDialog::repeatCount() const
 }
 
 //---------------------------------------------------------
+//   currentValues
+//---------------------------------------------------------
+
+MeasurePropertiesDialog::DialogValues MeasurePropertiesDialog::currentValues()
+{
+    DialogValues v;
+    v.len = len();
+    v.irregular = isIrregular();
+    v.breakMMRest = breakMultiMeasureRest->isChecked();
+    v.repeatCount = repeatCount();
+    v.stretch = layoutStretch->value();
+    v.numberMode = measureNumberMode->currentIndex();
+    v.numberOffset = measureNumberOffset->value();
+    for (int staffIdx = 0; staffIdx < staves->rowCount(); ++staffIdx) {
+        v.visible.push_back(visible(staffIdx));
+        v.stemless.push_back(stemless(staffIdx));
+    }
+    return v;
+}
+
+//---------------------------------------------------------
+//   applyToMeasure
+//    if initialValues is given, only values that differ from
+//    it (i.e. that the user changed) are applied
+//---------------------------------------------------------
+
+void MeasurePropertiesDialog::applyToMeasure(mu::engraving::Measure* measure, const DialogValues& values,
+                                             const DialogValues* initialValues)
+{
+    mu::engraving::Score* score = measure->score();
+
+    auto changed = [initialValues](const auto& current, const auto& initial) {
+        return !initialValues || current != initial;
+    };
+
+    bool propertiesChanged = false;
+    for (size_t staffIdx = 0; staffIdx < score->nstaves() && staffIdx < values.visible.size(); ++staffIdx) {
+        const bool v = changed(values.visible[staffIdx], initialValues ? initialValues->visible[staffIdx] : false)
+                       ? values.visible[staffIdx] : measure->visible(staffIdx);
+        const bool s = changed(values.stemless[staffIdx], initialValues ? initialValues->stemless[staffIdx] : false)
+                       ? values.stemless[staffIdx] : measure->stemless(staffIdx);
+        if (measure->visible(staffIdx) != v || measure->stemless(staffIdx) != s) {
+            score->undo(new mu::engraving::ChangeMStaffProperties(measure, static_cast<int>(staffIdx), v, s));
+            propertiesChanged = true;
+        }
+    }
+
+    if (changed(values.repeatCount, initialValues ? initialValues->repeatCount : 0)) {
+        measure->undoChangeProperty(mu::engraving::Pid::REPEAT_COUNT, values.repeatCount);
+    }
+    if (changed(values.breakMMRest, initialValues ? initialValues->breakMMRest : false)) {
+        measure->undoChangeProperty(mu::engraving::Pid::BREAK_MMR, values.breakMMRest);
+    }
+    if (changed(values.stretch, initialValues ? initialValues->stretch : 0.0)) {
+        measure->undoChangeProperty(mu::engraving::Pid::USER_STRETCH, values.stretch);
+    }
+    if (changed(values.numberMode, initialValues ? initialValues->numberMode : 0)) {
+        measure->undoChangeProperty(mu::engraving::Pid::MEASURE_NUMBER_MODE, values.numberMode);
+    }
+    if (changed(values.numberOffset, initialValues ? initialValues->numberOffset : 0)) {
+        measure->undoChangeProperty(mu::engraving::Pid::NO_OFFSET, values.numberOffset);
+    }
+    if (changed(values.irregular, initialValues ? initialValues->irregular : false)) {
+        measure->undoChangeProperty(mu::engraving::Pid::IRREGULAR, values.irregular);
+    }
+
+    const bool lenChanged = m_lenEdited || changed(values.len, initialValues ? initialValues->len : mu::engraving::Fraction());
+    if (lenChanged && measure->ticks() != values.len) {
+        mu::engraving::ScoreRange range;
+        range.read(measure->first(), measure->last());
+        measure->adjustToLen(values.len);
+    }
+
+    if (propertiesChanged) {
+        measure->triggerLayout();
+    }
+}
+
+//---------------------------------------------------------
 //   apply
 //---------------------------------------------------------
 
@@ -311,38 +425,30 @@ void MeasurePropertiesDialog::apply()
         return;
     }
 
-    mu::engraving::Score* score = m_measure->score();
+    const DialogValues values = currentValues();
 
     m_notation->undoStack()->prepareChanges(muse::TranslatableString("undoableAction", "Edit measure properties"));
-    bool propertiesChanged = false;
-    for (size_t staffIdx = 0; staffIdx < score->nstaves(); ++staffIdx) {
-        bool v = visible(static_cast<int>(staffIdx));
-        bool s = stemless(static_cast<int>(staffIdx));
-        if (m_measure->visible(staffIdx) != v || m_measure->stemless(staffIdx) != s) {
-            score->undo(new mu::engraving::ChangeMStaffProperties(m_measure, static_cast<int>(staffIdx), v, s));
-            propertiesChanged = true;
+    if (isMultiMeasure()) {
+        for (mu::engraving::Measure* m : m_rangeMeasures) {
+            applyToMeasure(m, values, &m_initialValues);
         }
-    }
-
-    m_measure->undoChangeProperty(mu::engraving::Pid::REPEAT_COUNT, repeatCount());
-    m_measure->undoChangeProperty(mu::engraving::Pid::BREAK_MMR, breakMultiMeasureRest->isChecked());
-    m_measure->undoChangeProperty(mu::engraving::Pid::USER_STRETCH, layoutStretch->value());
-    m_measure->undoChangeProperty(mu::engraving::Pid::MEASURE_NUMBER_MODE, measureNumberMode->currentIndex());
-    m_measure->undoChangeProperty(mu::engraving::Pid::NO_OFFSET, measureNumberOffset->value());
-    m_measure->undoChangeProperty(mu::engraving::Pid::IRREGULAR, isIrregular());
-
-    if (m_measure->ticks() != len()) {
-        mu::engraving::ScoreRange range;
-        range.read(m_measure->first(), m_measure->last());
-        m_measure->adjustToLen(len());
-    }
-
-    if (propertiesChanged) {
-        m_measure->triggerLayout();
+    } else {
+        applyToMeasure(m_measure, values, nullptr);
     }
     m_notation->undoStack()->commitChanges();
 
-    m_notation->interaction()->select({ m_measure }, mu::engraving::SelectType::SINGLE, 0);
+    if (isMultiMeasure()) {
+        // restore the range selection (resizing measures may have invalidated it)
+        m_notation->interaction()->clearSelection();
+        m_notation->interaction()->select({ m_rangeMeasures.front() }, mu::engraving::SelectType::RANGE, m_rangeStaffStart);
+        m_notation->interaction()->select({ m_rangeMeasures.back() }, mu::engraving::SelectType::RANGE,
+                                          m_rangeStaffEnd > 0 ? m_rangeStaffEnd - 1 : 0);
+        // a further "Apply" only applies what changes after this point
+        m_initialValues = values;
+        m_lenEdited = false;
+    } else {
+        m_notation->interaction()->select({ m_measure }, mu::engraving::SelectType::SINGLE, 0);
+    }
     m_notation->notationChanged().notify();
 }
 

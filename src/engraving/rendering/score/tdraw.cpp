@@ -784,6 +784,17 @@ void TDraw::draw(const BarLine* item, Painter* painter, const PaintOptions& opt)
                                  }
                                  break;
 
+        case BarLineType::BLANK: {
+                                     // Nothing is printed; on screen show a placeholder when invisibles are shown
+                                     if (opt.isPrinting || (item->score() && !item->score()->isShowInvisible())) {
+                                         break;
+                                     }
+                                     double lw = item->style().styleMM(Sid::barWidth) * item->mag();
+                                     painter->setPen(Pen(item->curColor(false, opt), lw, PenStyle::DashLine, PenCapStyle::FlatCap));
+                                     painter->drawLine(LineF(lw * .5, data->y1, lw * .5, data->y2));
+                                 }
+                                 break;
+
         case BarLineType::DOUBLE_HEAVY: {
                                             double lw2 = item->style().styleMM(Sid::endBarWidth) * item->mag();
                                             painter->setPen(Pen(item->curColor(opt), lw2, PenStyle::SolidLine, PenCapStyle::FlatCap));

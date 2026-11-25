@@ -1588,6 +1588,19 @@ void MeasureLayout::barLinesSetSpan(Segment* seg, LayoutContext& ctx)
 //    return the width change for measure
 //---------------------------------------------------------
 
+//! True if any staff has a non-generated end barline of a type other than normal
+//! (e.g. a double or final barline the user put there on purpose)
+static bool hasUserModifiedBarLine(const Segment* barlineSeg, size_t nstaves)
+{
+    for (staff_idx_t staffIdx = 0; staffIdx < nstaves; ++staffIdx) {
+        const EngravingItem* e = barlineSeg->element(staffIdx * VOICES);
+        if (e && e->isBarLine() && !e->generated() && toBarLine(e)->barLineType() != BarLineType::NORMAL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void MeasureLayout::createEndBarLines(Measure* m, bool isLastMeasureInSystem, LayoutContext& ctx)
 {
     const size_t nstaves = ctx.dom().nstaves();
@@ -1699,6 +1712,16 @@ void MeasureLayout::createEndBarLines(Measure* m, bool isLastMeasureInSystem, La
         if (m->repeatEnd()) {
             blType = BarLineType::END_REPEAT;
             force = true;
+        }
+
+        // A measure shorter than its time signature at the end of a system (e.g. a hymn
+        // line ending before the pickup beat that starts the next line) gets a blank barline.
+        // Barlines the user set on purpose are kept; the generated one turns back into a
+        // normal barline when the measure is no longer at the end of a system.
+        if (isLastMeasureInSystem && nextMeasure && !force && blType == BarLineType::NORMAL
+            && ctx.conf().styleB(Sid::openBarlineAfterPartialMeasureAtSystemEnd)
+            && m->ticks() < m->timesig() && !hasUserModifiedBarLine(barlineSeg, nstaves)) {
+            blType = BarLineType::BLANK;
         }
 
         for (staff_idx_t staffIdx = 0; staffIdx < nstaves; ++staffIdx) {

@@ -53,6 +53,8 @@ using namespace mu::engraving::read400;
 //   BarLineTable
 //---------------------------------------------------------
 
+static const muse::TranslatableString BLANK_BARLINE_NAME("engraving", "Blank barline");
+
 const std::vector<BarLineTableItem> BarLine::barLineTable {
     { BarLineType::NORMAL,           SymNames::userNameForSymId(SymId::barlineSingle) },
     { BarLineType::DOUBLE,           SymNames::userNameForSymId(SymId::barlineDouble) },
@@ -65,6 +67,7 @@ const std::vector<BarLineTableItem> BarLine::barLineTable {
     { BarLineType::REVERSE_END,      SymNames::userNameForSymId(SymId::barlineReverseFinal) },
     { BarLineType::HEAVY,            SymNames::userNameForSymId(SymId::barlineHeavy) },
     { BarLineType::DOUBLE_HEAVY,     SymNames::userNameForSymId(SymId::barlineHeavyHeavy) },
+    { BarLineType::BLANK,            BLANK_BARLINE_NAME },
 };
 
 //---------------------------------------------------------

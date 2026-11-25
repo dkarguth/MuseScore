@@ -223,6 +223,7 @@ void NoteInputBarModel::updateNoteInputState()
     updateVoicesState();
     updateArticulationsState();
     updateRestState();
+    updateBreakBeamsState();
     updateAddState();
 }
 
@@ -386,6 +387,11 @@ void NoteInputBarModel::updateArticulationsState()
 void NoteInputBarModel::updateRestState()
 {
     updateItemsStateChecked(ActionCode("pad-rest"), resolveRestSelected());
+}
+
+void NoteInputBarModel::updateBreakBeamsState()
+{
+    updateItemsStateChecked(ActionCode("toggle-break-beams"), noteInputState().beamMode() == BeamMode::NONE);
 }
 
 void NoteInputBarModel::updateAddState()

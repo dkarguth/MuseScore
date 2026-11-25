@@ -48,6 +48,7 @@ enum class LineType {
     TYPE_REVERS_FINAL = LineType::TYPE_REVERSE_END,
     TYPE_HEAVY = 0x200,
     TYPE_DOUBLE_HEAVY = 0x400,
+    TYPE_BLANK = 0x800,
 };
 Q_ENUM_NS(LineType)
 

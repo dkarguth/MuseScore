@@ -699,6 +699,18 @@ void NotationNoteInput::setCurrentTrack(track_idx_t trackIndex)
     notifyAboutStateChanged();
 }
 
+bool NotationNoteInput::isBreakBeamsEnabled() const
+{
+    return score()->inputState().beamMode() == mu::engraving::BeamMode::NONE;
+}
+
+void NotationNoteInput::toggleBreakBeams()
+{
+    mu::engraving::InputState& inputState = score()->inputState();
+    inputState.setBeamMode(isBreakBeamsEnabled() ? mu::engraving::BeamMode::AUTO : mu::engraving::BeamMode::NONE);
+    notifyAboutStateChanged();
+}
+
 void NotationNoteInput::addTuplet(const TupletOptions& options)
 {
     TRACEFUNC;

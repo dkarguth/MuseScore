@@ -26,7 +26,9 @@
 #include "dom/repeatlist.h"
 #include "style/styledef.h"
 
+#include "dom/chord.h"
 #include "dom/chordrest.h"
+#include "dom/note.h"
 #include "dom/lyrics.h"
 #include "dom/measure.h"
 #include "dom/score.h"
@@ -159,6 +161,7 @@ void LyricsLayout::layout(Lyrics* item, LayoutContext& ctx)
     }
 
     ldata->setPosX(x);
+    item->setJustifyShift(0.0);
 
     if (item->ticks().isNotZero()) {
         // set melisma end
@@ -499,6 +502,214 @@ void LyricsLayout::createOrRemoveLyricsLine(Lyrics* item, LayoutContext& ctx)
             item->separator()->removeUnmanaged();
             delete item->separator();
             item->setSeparator(nullptr);
+        }
+    }
+}
+
+//---------------------------------------------------------
+//   justifyWords
+//    Optional (Sid::lyricsJustifyWords): evens out the gaps between consecutive lyric words
+//    of a verse by shifting whole words horizontally. Notes are never moved. Each word
+//    may move at most Sid::lyricsJustifyMaxShift, and only so far that every syllable still
+//    covers its notehead. Each step equalises a word's left and right gap, so the smallest
+//    gap never shrinks and no new collisions are introduced. Words are only balanced
+//    against neighbours on directly consecutive notes; rests, notes without lyrics and
+//    melismas act as fixed boundaries.
+//---------------------------------------------------------
+
+void LyricsLayout::justifyWords(System* system, LayoutContext& ctx)
+{
+    if (!ctx.conf().styleB(Sid::lyricsJustifyWords)) {
+        return;
+    }
+
+    struct VerseKey {
+        staff_idx_t staff;
+        int verse;
+        bool above;
+        bool operator<(const VerseKey& o) const
+        {
+            return std::tie(staff, verse, above) < std::tie(o.staff, o.verse, o.above);
+        }
+    };
+    std::map<VerseKey, std::vector<Lyrics*> > verses;
+
+    for (MeasureBase* mb : system->measures()) {
+        if (!mb->isMeasure()) {
+            continue;
+        }
+        for (Segment& segment : toMeasure(mb)->segments()) {
+            if (!segment.isChordRestType()) {
+                continue;
+            }
+            for (EngravingItem* element : segment.elist()) {
+                if (!element || !element->isChordRest()) {
+                    continue;
+                }
+                const Staff* staff = element->staff();
+                if (staff && !staff->show()) {
+                    continue;
+                }
+                for (Lyrics* lyrics : toChordRest(element)->lyrics()) {
+                    if (lyrics->autoplace() && lyrics->visible() && !lyrics->plainText().isEmpty()) {
+                        verses[{ element->staffIdx(), lyrics->verse(), lyrics->placeAbove() }].push_back(lyrics);
+                    }
+                }
+            }
+        }
+    }
+
+    // The leftmost lyric of each verse on the system is aligned with the other verses (left edges),
+    // instead of each being centered on the note and staggered
+    struct LineKey {
+        staff_idx_t staff;
+        bool above;
+        bool operator<(const LineKey& o) const { return std::tie(staff, above) < std::tie(o.staff, o.above); }
+    };
+    auto leftEdge = [](const Lyrics* l) {
+        return l->pageX() - l->justifyShift() + l->ldata()->bbox().left();
+    };
+    std::map<LineKey, std::pair<Fraction, double> > firstOnLine;   // earliest first-lyric tick, leftmost edge there
+    for (const auto& [key, lyrics] : verses) {
+        const Lyrics* first = lyrics.front();
+        auto [it, inserted] = firstOnLine.insert({ { key.staff, key.above }, { first->tick(), leftEdge(first) } });
+        if (!inserted) {
+            if (first->tick() < it->second.first) {
+                it->second = { first->tick(), leftEdge(first) };
+            } else if (first->tick() == it->second.first) {
+                it->second.second = std::min(it->second.second, leftEdge(first));
+            }
+        }
+    }
+
+    for (auto& [key, lyrics] : verses) {
+        double firstShift = 0.0;
+        const auto& [tick, left] = firstOnLine.at({ key.staff, key.above });
+        if (lyrics.front()->tick() == tick) {
+            firstShift = left - leftEdge(lyrics.front());
+        }
+        justifyWords(lyrics, ctx, firstShift);
+    }
+}
+
+void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift)
+{
+    struct Word {
+        std::vector<Lyrics*> syllables;
+        double left = 0.0;
+        double right = 0.0;
+        double minShift = 0.0;
+        double maxShift = 0.0;
+        double shift = 0.0;
+        Fraction startTick;
+        Fraction endTick;     // end of the last note the word occupies (incl. melisma)
+        bool fixed = false;
+    };
+
+    const double maxShift = ctx.conf().styleMM(Sid::lyricsJustifyMaxShift);
+
+    // build words in time order
+    std::vector<Word> words;
+    for (Lyrics* l : lyrics) {
+        const bool startsWord = words.empty()
+                                || words.back().syllables.back()->syllabic() == LyricsSyllabic::SINGLE
+                                || words.back().syllables.back()->syllabic() == LyricsSyllabic::END
+                                || l->syllabic() == LyricsSyllabic::SINGLE
+                                || l->syllabic() == LyricsSyllabic::BEGIN;
+        if (startsWord) {
+            words.emplace_back();
+        }
+        words.back().syllables.push_back(l);
+    }
+
+    for (Word& w : words) {
+        w.left = DBL_MAX;
+        w.right = -DBL_MAX;
+        w.minShift = -maxShift;
+        w.maxShift = maxShift;
+        w.startTick = w.syllables.front()->chordRest()->tick();
+        w.endTick = w.startTick;
+
+        for (Lyrics* l : w.syllables) {
+            const ChordRest* cr = l->chordRest();
+            const RectF bbox = l->ldata()->bbox();
+            const double x = l->pageX() - l->justifyShift();   // position without an earlier justification
+            const double left = x + bbox.left();
+            const double right = x + bbox.right();
+            w.left = std::min(w.left, left);
+            w.right = std::max(w.right, right);
+            w.endTick = std::max(w.endTick, cr->endTick());
+
+            if (l->ticks().isNotZero() || l->isMelisma()) {
+                // melisma lines run to a fixed note; keep such words where they are
+                w.fixed = true;
+                w.endTick = std::max(w.endTick, l->endTick());
+            }
+
+            // keep the syllable over its notehead
+            double anchor = cr->pageX();
+            double headHalf = 0.0;
+            if (cr->isChord()) {
+                const Note* n = toChord(cr)->upNote();
+                headHalf = n->headWidth() * 0.5;
+                anchor = n->pageX() + headHalf;
+            } else {
+                const RectF crBox = cr->ldata()->bbox();
+                anchor += crBox.center().x();
+                headHalf = crBox.width() * 0.5;
+            }
+            const double margin = std::min(headHalf, (right - left) * 0.5);
+            double lo = anchor + margin - right;   // shift that puts the anchor at the syllable's right margin
+            double hi = anchor - margin - left;    // ... at its left margin
+            lo = std::min(lo, 0.0);
+            hi = std::max(hi, 0.0);
+            w.minShift = std::max(w.minShift, lo);
+            w.maxShift = std::min(w.maxShift, hi);
+        }
+        if (w.minShift > w.maxShift) {
+            w.minShift = w.maxShift = 0.0;
+        }
+    }
+
+    // two words are neighbours only if the second starts on the note right after the first ends
+    auto connected = [&words](size_t i) {
+        return words[i].endTick == words[i + 1].startTick;
+    };
+
+    // the first word on the line is aligned with the other verses and stays there
+    if (!words.empty()) {
+        words.front().shift = firstShift;
+        words.front().fixed = true;
+    }
+
+    for (int pass = 0; pass < 12 && maxShift > 0.0; ++pass) {
+        bool changed = false;
+        for (size_t i = 1; i + 1 < words.size(); ++i) {
+            Word& w = words[i];
+            if (w.fixed || !connected(i - 1) || !connected(i)) {
+                continue;
+            }
+            const Word& prev = words[i - 1];
+            const Word& next = words[i + 1];
+            const double prevRight = prev.right + prev.shift;
+            const double nextLeft = next.left + next.shift;
+            double target = ((nextLeft + prevRight) - (w.left + w.right)) * 0.5;
+            target = std::clamp(target, w.minShift, w.maxShift);
+            if (std::abs(target - w.shift) > 0.01) {
+                w.shift = target;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            break;
+        }
+    }
+
+    for (const Word& w : words) {
+        for (Lyrics* l : w.syllables) {
+            Lyrics::LayoutData* ldata = l->mutldata();
+            ldata->setPosX(ldata->pos().x() - l->justifyShift() + w.shift);
+            l->setJustifyShift(w.shift);
         }
     }
 }

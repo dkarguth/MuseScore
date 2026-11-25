@@ -44,6 +44,8 @@ StaffText::StaffText(Segment* parent, TextStyleType tid)
 StaffText::StaffText(const StaffText& t)
     : StaffTextBase(t)
 {
+    m_isChorusTag = t.m_isChorusTag;
+    m_verseTag = t.m_verseTag;
     if (t.m_soundFlag) {
         setSoundFlag(t.m_soundFlag->clone());
     }

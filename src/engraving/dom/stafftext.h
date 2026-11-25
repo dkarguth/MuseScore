@@ -51,10 +51,20 @@ public:
     SoundFlag* soundFlag() const;
     void setSoundFlag(SoundFlag* flag);
 
+    //! Hymnal "chorus tag": marks where the verses end and the chorus begins (used e.g. by the slides converter)
+    bool isChorusTag() const { return m_isChorusTag; }
+    void setIsChorusTag(bool v) { m_isChorusTag = v; }
+
+    //! Slides "verse tag": marks where verse N (1-based) starts in a score made by "Convert to slides"; 0 = none
+    int verseTag() const { return m_verseTag; }
+    void setVerseTag(int v) { m_verseTag = v; }
+
 private:
     PropertyValue propertyDefault(Pid id) const override;
 
     SoundFlag* m_soundFlag = nullptr;
+    bool m_isChorusTag = false;
+    int m_verseTag = 0;
 };
 } // namespace mu::engraving
 #endif // MU_ENGRAVING_STAFFTEXT_H

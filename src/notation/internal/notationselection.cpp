@@ -26,6 +26,7 @@
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/segment.h"
 #include "engraving/dom/measure.h"
+#include "engraving/editing/measurelayoutclipboard.h"
 
 #include "notationselectionrange.h"
 #include "notationerrors.h"
@@ -34,6 +35,7 @@
 
 using namespace muse;
 using namespace mu::notation;
+using mu::engraving::MeasureLayoutClipboard;
 
 NotationSelection::NotationSelection(IGetScore* getScore)
     : m_getScore(getScore)
@@ -83,6 +85,13 @@ QMimeData* NotationSelection::qMimeData() const
 
     QMimeData* mimeData = new QMimeData();
     mimeData->setData(mimeType, score()->selection().mimeData().toQByteArray());
+
+    // For ranges of whole measures, also remember measure lengths and breaks
+    // so that "Paste with measure layout" can reproduce them
+    const MeasureLayoutClipboard::Layout layout = MeasureLayoutClipboard::read(score()->selection());
+    if (!layout.empty()) {
+        mimeData->setData(MeasureLayoutClipboard::MIME_TYPE, MeasureLayoutClipboard::toMimeData(layout).toQByteArray());
+    }
 
     return mimeData;
 }

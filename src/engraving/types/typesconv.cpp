@@ -2437,7 +2437,8 @@ static const std::vector<Item<BarLineType> > BARLINE_TYPES = {
     { BarLineType::DOTTED, "dotted" },
     { BarLineType::REVERSE_END, "reverse-end" },
     { BarLineType::HEAVY, "heavy" },
-    { BarLineType::DOUBLE_HEAVY, "double-heavy" }
+    { BarLineType::DOUBLE_HEAVY, "double-heavy" },
+    { BarLineType::BLANK, "blank" }
 };
 
 AsciiStringView TConv::toXml(BarLineType v)

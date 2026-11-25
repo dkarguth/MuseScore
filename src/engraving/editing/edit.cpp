@@ -5787,7 +5787,8 @@ void Score::undoChangeBarLineType(BarLine* bl, BarLineType barType, bool allStav
     case BarLineType::DOTTED:
     case BarLineType::REVERSE_END:
     case BarLineType::HEAVY:
-    case BarLineType::DOUBLE_HEAVY: {
+    case BarLineType::DOUBLE_HEAVY:
+    case BarLineType::BLANK: {
         if (m->nextMeasureMM() && m->nextMeasureMM()->system() && m->nextMeasureMM()->isFirstInSystem()) {
             keepStartRepeat = true;
         }

@@ -111,6 +111,7 @@ private:
     void selectTopOrBottomOfChord(MoveDirection direction);
 
     void changeVoice(voice_idx_t voiceIndex);
+    void startNoteInputInVoice(voice_idx_t voiceIndex);
 
     void cutSelection();
     void repeatSelection();
@@ -158,6 +159,7 @@ private:
     void openTupletOtherDialog();
     void openStaffTextPropertiesDialog();
     void openMeasurePropertiesDialog();
+    void openSplitMeasuresDialog();
     void openEditGridSizeDialog();
     void openRealizeChordSymbolsDialog();
     muse::io::path_t selectStyleFile(bool forLoad);

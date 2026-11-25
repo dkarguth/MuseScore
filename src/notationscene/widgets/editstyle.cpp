@@ -389,6 +389,8 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::lyricsMelismaForce,      false, lyricsMelismaForce,   resetLyricsMelismaForce },
         { StyleId::lyricsDashPosAtStartOfSystem, false, lyricsDashStartSystemPlacement, resetLyricsDashStartSystemPlacement },
         { StyleId::lyricsAvoidBarlines, false, lyricsAvoidBarlines, resetLyricsAvoidBarlines },
+        { StyleId::lyricsJustifyWords, false, lyricsJustifyWords, resetLyricsJustifyWords },
+        { StyleId::lyricsJustifyMaxShift, false, lyricsJustifyMaxShift, resetLyricsJustifyMaxShift },
         { StyleId::lyricsLimitDashCount, false, limitDashCount, 0 },
         { StyleId::lyricsMaxDashCount, false, lyricsMaxDashCount, resetLyricsMaxDashCount },
         { StyleId::lyricsCenterDashedSyllables, false, lyricsCenterDashedSyllables, lyricsResetCenterDashedSyllables },
@@ -470,6 +472,7 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::ledgerLineLength,        false, ledgerLineLength,        0 },
         { StyleId::shortestStem,            false, shortestStem,            0 },
         { StyleId::combineVoice,            false, combineVoices,           resetCombineVoices },
+        { StyleId::stemDirectionByVoice,    false, stemDirectionByVoice,    resetStemDirectionByVoice },
 
         { StyleId::arpeggioNoteDistance,    false, arpeggioNoteDistance,    arpeggioNoteDistanceReset },
         { StyleId::arpeggioLineWidth,       false, arpeggioLineWidth,       arpeggioLineWidthReset },
@@ -558,6 +561,7 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::scaleRythmicSpacingForSmallNotes, true, reduceRythmicSpacing, 0 },
         { StyleId::smallClefMag,             true,  smallClefSize,                resetSmallClefSize },
         { StyleId::lastSystemFillLimit,      true,  lastSystemFillThreshold,      resetLastSystemFillThreshold },
+        { StyleId::onlyManualSystemBreaks,   false, onlyManualSystemBreaks,       resetOnlyManualSystemBreaks },
         { StyleId::keySigCourtesyBarlineMode, false, ksbl,                        0 },
         { StyleId::timeSigCourtesyBarlineMode, false, tsbl,                       0 },
         { StyleId::swingRatio,               false, swingBox,                     0 },
@@ -587,6 +591,8 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::ottavaNumbersOnly,        false, ottavaNumbersOnly,            resetOttavaNumbersOnly },
         // { StyleId::capoPosition,             false, capoPosition,                 0 },
         { StyleId::scaleBarlines,            false, scaleBarlines,                resetScaleBarlines },
+        { StyleId::openBarlineAfterPartialMeasureAtSystemEnd, false, openBarlineAfterPartialMeasureAtSystemEnd,
+          resetOpenBarlineAfterPartialMeasureAtSystemEnd },
         { StyleId::crossMeasureValues,       false, crossMeasureValues,           0 },
 
         { StyleId::musicalSymbolFont,        false, musicalSymbolFont,            0 },

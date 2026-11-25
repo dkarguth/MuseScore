@@ -194,6 +194,7 @@ public:
 
     // Measure
     void splitSelectedMeasure() override;
+    void splitSelectedMeasuresAt(const Fraction& offset, bool fromEnd, bool lineBreakBetween, bool excludeSecondFromCount) override;
     void joinSelectedMeasures() override;
 
     void addBoxes(BoxType boxType, int count, AddBoxesTarget target) override;
@@ -203,6 +204,7 @@ public:
     void copyLyrics() override;
     void repeatSelection() override;
     void pasteSelection(const Fraction& scale = Fraction(1, 1)) override;
+    void pasteSelectionWithMeasureLayout() override;
     void swapSelection() override;
     void deleteSelection() override;
     void flipSelection() override;
@@ -264,6 +266,9 @@ public:
 
     void explodeSelectedStaff() override;
     void implodeSelectedStaff() override;
+    void implodeIdenticalRests() override;
+    void doubleStemSelection() override;
+    void setChorusTagAtSelection() override;
 
     void realizeSelectedChordSymbols(bool literal, Voicing voicing, HarmonyDurationType durationType) override;
     void extendToNextNote() override;

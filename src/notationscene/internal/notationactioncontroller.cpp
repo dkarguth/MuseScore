@@ -225,6 +225,7 @@ void NotationActionController::init()
     registerAction("notation-paste-half", [this]() { pasteSelection(PastingType::Half); });
     registerAction("notation-paste-double", [this]() { pasteSelection(PastingType::Double); });
     registerAction("notation-paste-special", [this]() { pasteSelection(PastingType::Special); });
+    registerAction("notation-paste-measure-layout", &Interaction::pasteSelectionWithMeasureLayout);
     registerAction("notation-swap", &Interaction::swapSelection, &Controller::hasSelection);
     registerAction("action://notation/delete", &Interaction::deleteSelection, &Controller::hasSelection);
 
@@ -277,6 +278,7 @@ void NotationActionController::init()
     registerAction("make-into-system", &Interaction::makeIntoSystem);
 
     registerAction("split-measure", &Interaction::splitSelectedMeasure);
+    registerAction("split-measures-at", &Controller::openSplitMeasuresDialog);
     registerAction("join-measures", &Interaction::joinSelectedMeasures);
 
     registerAction("insert-measure", [this]() {
@@ -383,6 +385,15 @@ void NotationActionController::init()
 
     registerAction("explode", &Interaction::explodeSelectedStaff);
     registerAction("implode", &Interaction::implodeSelectedStaff);
+    registerAction("implode-identical-rests", &Interaction::implodeIdenticalRests, &Controller::hasSelection);
+    registerAction("double-stem", &Interaction::doubleStemSelection, &Controller::hasSelection);
+    registerAction("mark-chorus-start", &Interaction::setChorusTagAtSelection, &Controller::hasSelection);
+    registerAction("convert-to-slides", [this]() { interactive()->open("musescore://notation/convertslides"); });
+    registerAction("toggle-break-beams", [this]() {
+        if (INotationNoteInputPtr noteInput = currentNotationNoteInput()) {
+            noteInput->toggleBreakBeams();
+        }
+    });
     registerAction("extend-to-next-note", &Interaction::extendToNextNote);
     registerAction("time-delete", &Interaction::removeSelectedRange);
     registerAction("del-empty-measures", &Interaction::removeEmptyTrailingMeasures);
@@ -512,6 +523,7 @@ void NotationActionController::init()
 
     for (voice_idx_t i = 0; i < mu::engraving::VOICES; ++i) {
         registerAction("voice-" + std::to_string(i + 1), [this, i]() { changeVoice(static_cast<int>(i)); });
+        registerAction("note-input-voice-" + std::to_string(i + 1), [this, i]() { startNoteInputInVoice(i); });
     }
 
     registerAction("voice-assignment-all-in-instrument", &Interaction::changeSelectedElementsVoiceAssignment,
@@ -1272,6 +1284,35 @@ void NotationActionController::changeVoice(voice_idx_t voiceIndex)
     if (!noteInput->isNoteInputMode()) {
         interaction->changeSelectedElementsVoice(voiceIndex);
     }
+}
+
+void NotationActionController::startNoteInputInVoice(voice_idx_t voiceIndex)
+{
+    TRACEFUNC;
+
+    INotationInteractionPtr interaction = currentNotationInteraction();
+    if (!interaction) {
+        return;
+    }
+
+    INotationNoteInputPtr noteInput = interaction->noteInput();
+    if (!noteInput) {
+        return;
+    }
+
+    // Unlike "voice-N", never move the selected elements to the other voice:
+    // just start note input at the selection's position and switch the input voice
+    if (!noteInput->isNoteInputMode()) {
+        if (!startNoteInputAllowed()) {
+            return;
+        }
+        startNoteInput();
+        if (!noteInput->isNoteInputMode()) {
+            return;
+        }
+    }
+
+    noteInput->setCurrentVoice(voiceIndex);
 }
 
 void NotationActionController::cutSelection()
@@ -2117,6 +2158,13 @@ void NotationActionController::openMeasurePropertiesDialog()
 {
     if (currentNotationInteraction()->selectedMeasure() != nullptr) {
         interactive()->open("musescore://notation/measureproperties");
+    }
+}
+
+void NotationActionController::openSplitMeasuresDialog()
+{
+    if (currentNotationInteraction()->selectedMeasure() != nullptr) {
+        interactive()->open("musescore://notation/splitmeasures");
     }
 }
 

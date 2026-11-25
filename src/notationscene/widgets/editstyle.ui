@@ -2938,6 +2938,29 @@
                    </property>
                   </widget>
                  </item>
+                 <item row="4" column="0" colspan="2">
+                  <widget class="QCheckBox" name="onlyManualSystemBreaks">
+                   <property name="toolTip">
+                    <string>Start a new system only at line, page and section breaks. Measures that do not fit are squeezed onto the system instead of moving to the next one.</string>
+                   </property>
+                   <property name="text">
+                    <string>Disable automatic system breaks</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="4" column="2">
+                  <widget class="QToolButton" name="resetOnlyManualSystemBreaks">
+                   <property name="toolTip">
+                    <string>Reset to default</string>
+                   </property>
+                   <property name="accessibleName">
+                    <string>Reset 'Disable automatic system breaks' value</string>
+                   </property>
+                   <property name="text">
+                    <string notr="true"/>
+                   </property>
+                  </widget>
+                 </item>
                 </layout>
                </widget>
               </item>
@@ -4798,6 +4821,29 @@
                  </property>
                 </widget>
                </item>
+               <item row="11" column="0" colspan="2">
+                <widget class="QCheckBox" name="openBarlineAfterPartialMeasureAtSystemEnd">
+                 <property name="toolTip">
+                  <string>Use a blank barline after a measure that is shorter than its time signature (for example a split measure) when it ends a system, to show that the measure continues on the next system</string>
+                 </property>
+                 <property name="text">
+                  <string>Blank barline after a partial measure at the end of a system</string>
+                 </property>
+                </widget>
+               </item>
+               <item row="11" column="2">
+                <widget class="QToolButton" name="resetOpenBarlineAfterPartialMeasureAtSystemEnd">
+                 <property name="toolTip">
+                  <string>Reset to default</string>
+                 </property>
+                 <property name="accessibleName">
+                  <string>Reset 'Blank barline after a partial measure at the end of a system' value</string>
+                 </property>
+                 <property name="text">
+                  <string notr="true"/>
+                 </property>
+                </widget>
+               </item>
                <item row="8" column="2">
                 <widget class="QToolButton" name="resetDoubleBarWidth">
                  <property name="toolTip">
@@ -5312,6 +5358,38 @@
              </property>
              <property name="accessibleName">
               <string>Reset 'Offset above' value</string>
+             </property>
+             <property name="text">
+              <string notr="true"/>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item>
+         <widget class="QGroupBox" name="groupBox_stemDirection">
+          <property name="title">
+           <string>Stem direction</string>
+          </property>
+          <layout class="QHBoxLayout" name="horizontalLayout_stemDirection">
+           <item>
+            <widget class="QCheckBox" name="stemDirectionByVoice">
+             <property name="toolTip">
+              <string>Stems in voices 1 and 3 point up and stems in voices 2 and 4 point down, even when only one voice is present</string>
+             </property>
+             <property name="text">
+              <string>Voice 1 stems always up, voice 2 stems always down</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QToolButton" name="resetStemDirectionByVoice">
+             <property name="toolTip">
+              <string>Reset to default</string>
+             </property>
+             <property name="accessibleName">
+              <string>Reset 'Voice 1 stems always up, voice 2 stems always down' value</string>
              </property>
              <property name="text">
               <string notr="true"/>
@@ -10773,6 +10851,71 @@
                    </property>
                    <property name="accessibleName">
                     <string>Reset 'Avoid barlines'</string>
+                   </property>
+                   <property name="text">
+                    <string notr="true"/>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="6" column="0" colspan="2">
+                  <widget class="QCheckBox" name="lyricsJustifyWords">
+                   <property name="toolTip">
+                    <string>Shift lyric words slightly left or right to even out the space between words. Notes are not moved, and each syllable stays under its note.</string>
+                   </property>
+                   <property name="text">
+                    <string>Even out space between words</string>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="6" column="2">
+                  <widget class="QToolButton" name="resetLyricsJustifyWords">
+                   <property name="toolTip">
+                    <string>Reset to default</string>
+                   </property>
+                   <property name="accessibleName">
+                    <string>Reset 'Even out space between words' value</string>
+                   </property>
+                   <property name="text">
+                    <string notr="true"/>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="7" column="0">
+                  <widget class="QLabel" name="labelLyricsJustifyMaxShift">
+                   <property name="text">
+                    <string>Maximum word shift:</string>
+                   </property>
+                   <property name="buddy">
+                    <cstring>lyricsJustifyMaxShift</cstring>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="7" column="1">
+                  <widget class="QDoubleSpinBox" name="lyricsJustifyMaxShift">
+                   <property name="keyboardTracking">
+                    <bool>false</bool>
+                   </property>
+                   <property name="suffix">
+                    <string>sp</string>
+                   </property>
+                   <property name="decimals">
+                    <number>2</number>
+                   </property>
+                   <property name="maximum">
+                    <double>10.000000000000000</double>
+                   </property>
+                   <property name="singleStep">
+                    <double>0.250000000000000</double>
+                   </property>
+                  </widget>
+                 </item>
+                 <item row="7" column="2">
+                  <widget class="QToolButton" name="resetLyricsJustifyMaxShift">
+                   <property name="toolTip">
+                    <string>Reset to default</string>
+                   </property>
+                   <property name="accessibleName">
+                    <string>Reset 'Maximum word shift' value</string>
                    </property>
                    <property name="text">
                     <string notr="true"/>

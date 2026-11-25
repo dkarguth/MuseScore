@@ -97,6 +97,8 @@ enum class Sid : short {
     lyricsAlignVerseNumber,
     lyricsLineThickness,
     lyricsMelismaAlign,
+    lyricsJustifyWords,
+    lyricsJustifyMaxShift,
     lyricsMelismaPad,
 	lyricsMelismaDotDiameter,
 	lyricsMelismaDotSpacing,
@@ -225,6 +227,7 @@ enum class Sid : short {
     timeSigAcrossY,
 
     useStraightNoteFlags,
+    stemDirectionByVoice,
     stemWidth,
     shortenStem,
     stemLength,
@@ -284,6 +287,7 @@ enum class Sid : short {
     articulationKeepTogether,
     trillAlwaysShowCueNote,
     lastSystemFillLimit,
+    onlyManualSystemBreaks,
 
     hairpinPlacement,
     hairpinPosAbove,
@@ -498,6 +502,7 @@ enum class Sid : short {
     barlineBeforeSigChange,
     doubleBarlineBeforeKeySig,
     doubleBarlineBeforeTimeSig,
+    openBarlineAfterPartialMeasureAtSystemEnd,
 
     swingRatio,
     swingUnit,

@@ -92,6 +92,8 @@
 #include "engraving/editing/editchord.h"
 #include "engraving/editing/editpart.h"
 #include "engraving/editing/editsystemlocks.h"
+#include "engraving/editing/measurelayoutclipboard.h"
+#include "engraving/editing/hymnaltools.h"
 #include "engraving/editing/splitjoinmeasure.h"
 #include "engraving/editing/transpose.h"
 #include "engraving/editing/textedit.h"
@@ -5023,6 +5025,44 @@ void NotationInteraction::splitSelectedMeasure()
     checkAndShowError();
 }
 
+void NotationInteraction::splitSelectedMeasuresAt(const Fraction& offset, bool fromEnd, bool lineBreakBetween,
+                                                  bool excludeSecondFromCount)
+{
+    Measure* first = nullptr;
+    Measure* last = nullptr;
+    if (m_selection->isRange()) {
+        INotationSelectionRange::MeasureRange measureRange = m_selection->range()->measureRange();
+        first = measureRange.startMeasure;
+        last = measureRange.endMeasure;
+    } else {
+        first = last = selectedMeasure();
+    }
+
+    if (!first || !last) {
+        MScore::setError(MsError::NO_MEASURE_SELECTED);
+        checkAndShowError();
+        return;
+    }
+
+    const Fraction startTick = first->tick();
+    const Fraction endTick = last->endTick();
+
+    SplitJoinMeasure::SplitOptions options;
+    options.lineBreakBetween = lineBreakBetween;
+    options.excludeSecondFromCount = excludeSecondFromCount;
+
+    startEdit(TranslatableString("undoableAction", "Split measures"));
+    score()->deselectAll();
+    const int splitCount = SplitJoinMeasure::splitMeasures(score()->masterScore(), startTick, endTick, offset, fromEnd, options);
+    if (splitCount > 0) {
+        apply();
+    } else {
+        rollback();
+    }
+
+    checkAndShowError();
+}
+
 void NotationInteraction::joinSelectedMeasures()
 {
     if (!m_selection->isRange()) {
@@ -5354,6 +5394,35 @@ void NotationInteraction::pasteSelection(const Fraction& scale)
         if (EngravingItem* pastedElement = selection()->element()) {
             selectAndStartEditIfNeeded(pastedElement);
         }
+    } else {
+        rollback();
+    }
+
+    checkAndShowError();
+}
+
+void NotationInteraction::pasteSelectionWithMeasureLayout()
+{
+    if (isTextEditingStarted()) {
+        pasteSelection();
+        return;
+    }
+
+    const QMimeData* mimeData = QApplication::clipboard()->mimeData();
+    if (!mimeData || !mimeData->hasFormat(mimeStaffListFormat)
+        || !mimeData->hasFormat(MeasureLayoutClipboard::MIME_TYPE)) {
+        MScore::setError(MsError::NO_MEASURE_LAYOUT_IN_CLIPBOARD);
+        checkAndShowError();
+        return;
+    }
+
+    const MeasureLayoutClipboard::Layout layout
+        = MeasureLayoutClipboard::fromMimeData(ByteArray::fromQByteArray(mimeData->data(MeasureLayoutClipboard::MIME_TYPE)));
+    const ByteArray staffListData = ByteArray::fromQByteArray(mimeData->data(mimeStaffListFormat));
+
+    startEdit(TranslatableString("undoableAction", "Paste with measure layout"));
+    if (MeasureLayoutClipboard::paste(score(), staffListData, layout)) {
+        apply();
     } else {
         rollback();
     }
@@ -6365,6 +6434,55 @@ void NotationInteraction::implodeSelectedStaff()
     }
 
     checkAndShowError();
+}
+
+void NotationInteraction::implodeIdenticalRests()
+{
+    if (selection()->isNone()) {
+        return;
+    }
+
+    startEdit(TranslatableString("undoableAction", "Implode identical rests"));
+    score()->cmdImplodeIdenticalRests();
+    apply();
+}
+
+void NotationInteraction::doubleStemSelection()
+{
+    if (selection()->isNone()) {
+        return;
+    }
+
+    startEdit(TranslatableString("undoableAction", "Double stem"));
+    score()->cmdDoubleStem();
+    apply();
+
+    if (m_noteInput->isNoteInputMode()) {
+        notifyAboutNoteInputStateChanged();
+    }
+}
+
+void NotationInteraction::setChorusTagAtSelection()
+{
+    mu::engraving::ChordRest* cr = nullptr;
+    if (selection()->isRange()) {
+        cr = score()->selection().firstChordRest();
+    } else if (EngravingItem* e = selection()->element()) {
+        if (e->isNote()) {
+            cr = toNote(e)->chord();
+        } else if (e->isChordRest()) {
+            cr = toChordRest(e);
+        }
+    }
+    if (!cr) {
+        MScore::setError(MsError::NO_NOTE_REST_SELECTED);
+        checkAndShowError();
+        return;
+    }
+
+    startEdit(TranslatableString("undoableAction", "Mark chorus start"));
+    mu::engraving::hymnal::setChorusTag(score(), cr);
+    apply();
 }
 
 void NotationInteraction::realizeSelectedChordSymbols(bool literal, Voicing voicing, HarmonyDurationType durationType)

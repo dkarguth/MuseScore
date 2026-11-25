@@ -106,6 +106,14 @@ public:
     void setUseNoteInputCursorInInputByDuration(bool use) override;
     muse::async::Notification useNoteInputCursorInInputByDurationChanged() const override;
 
+    bool lyricsShiftSpaceMovesBack() const override;
+    void setLyricsShiftSpaceMovesBack(bool value) override;
+    muse::async::Notification lyricsShiftSpaceMovesBackChanged() const override;
+
+    bool showTextStylePopupForLyrics() const override;
+    void setShowTextStylePopupForLyrics(bool value) override;
+    muse::async::Notification showTextStylePopupForLyricsChanged() const override;
+
     int selectionProximity() const override;
     void setSelectionProximity(int proximity) override;
     muse::async::Channel<int> selectionProximityChanged() const override;
@@ -252,6 +260,8 @@ private:
     muse::async::Notification m_defaultNoteInputMethodChanged;
     muse::async::Notification m_addAccidentalDotsArticulationsToNextNoteEnteredChanged;
     muse::async::Notification m_useNoteInputCursorInInputByDurationChanged;
+    muse::async::Notification m_lyricsShiftSpaceMovesBackChanged;
+    muse::async::Notification m_showTextStylePopupForLyricsChanged;
     muse::async::Notification m_isMidiInputEnabledChanged;
     muse::async::Notification m_startNoteInputAtSelectedNoteRestWhenPressingMidiKeyChanged;
 

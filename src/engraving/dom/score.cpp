@@ -2074,7 +2074,7 @@ bool Score::appendScore(Score* score, bool addPageBreak, bool addSectionBreak)
 //     clone measures from another score to the end of this
 //---------------------------------------------------------
 
-bool Score::appendMeasuresFromScore(Score* score, const Fraction& startTick, const Fraction& endTick)
+bool Score::appendMeasuresFromScore(Score* score, const Fraction& startTick, const Fraction& endTick, bool joinPickupMeasure)
 {
     Fraction tickOfAppend = last()->endTick();
     TieMap tieMap;
@@ -2187,7 +2187,7 @@ bool Score::appendMeasuresFromScore(Score* score, const Fraction& startTick, con
 
     // check if section starts with a pick-up measure to be merged with end of previous section
     Measure* cm = firstAppendedMeasure, * pm = cm->prevMeasure();
-    if (pm->timesig() == cm->timesig() && pm->ticks() + cm->ticks() == cm->timesig()) {
+    if (joinPickupMeasure && pm->timesig() == cm->timesig() && pm->ticks() + cm->ticks() == cm->timesig()) {
         SplitJoinMeasure::joinMeasures(m_masterScore, pm->tick(), cm->tick());
     }
 
@@ -5572,6 +5572,303 @@ void Score::changeSelectedElementsVoiceAssignment(VoiceAssignment voiceAssignmen
         selection().clear();
         select(newElements, SelectType::ADD, muse::nidx);
     }
+}
+
+//---------------------------------------------------------
+//   collectSelectedChords
+//    unique, non-grace chords touched by the selection
+//---------------------------------------------------------
+
+static std::vector<Chord*> collectSelectedChords(const Selection& sel)
+{
+    std::vector<Chord*> chords;
+    std::set<Chord*> seen;
+    for (EngravingItem* e : sel.elements()) {
+        Chord* chord = nullptr;
+        if (e->isNote()) {
+            chord = toNote(e)->chord();
+        } else if (e->isChord()) {
+            chord = toChord(e);
+        } else if (e->isStem()) {
+            chord = toChord(e->explicitParent());
+        }
+        if (!chord || chord->isGrace() || chord->isTrillCueNote() || !chord->segment()) {
+            continue;
+        }
+        if (seen.insert(chord).second) {
+            chords.push_back(chord);
+        }
+    }
+    return chords;
+}
+
+static bool trackHasChordRestsInMeasure(const Measure* m, track_idx_t track)
+{
+    for (const Segment* s = m->first(SegmentType::ChordRest); s; s = s->next(SegmentType::ChordRest)) {
+        if (s->element(track)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//---------------------------------------------------------
+//   cmdDoubleStem
+//    Gives the selected notes a stem in both directions, the way hymnals show two parts
+//    sharing a note (or singing adjacent notes):
+//    - a single-note chord is duplicated into the paired voice (1<->2, 3<->4); the two voices
+//      then share one notehead with an up stem and a down stem
+//    - a two-note chord is split: in voice 1/3 the lower note moves down to voice 2/4,
+//      in voice 2/4 the upper note moves up to voice 1/3
+//    If the paired voice was empty in a measure, the rests that filling the voice would
+//    otherwise create are removed again, so only the doubled notes appear in that voice.
+//---------------------------------------------------------
+
+void Score::cmdDoubleStem()
+{
+    const bool wasRange = selection().isRange();
+    const Fraction rangeTick1 = wasRange ? selection().tickStart() : Fraction();
+    const Fraction rangeTick2 = wasRange ? selection().tickEnd() : Fraction();
+    const staff_idx_t rangeStaff1 = wasRange ? selection().staffStart() : 0;
+    const staff_idx_t rangeStaff2 = wasRange ? selection().staffEnd() : 0;
+
+    std::vector<Chord*> chords = collectSelectedChords(selection());
+    if (chords.empty()) {
+        return;
+    }
+
+    // selecting the moved notes would switch note input to the other voice; restore it afterwards
+    const bool noteEntry = m_is.noteEntryMode();
+    const track_idx_t inputTrack = m_is.track();
+    const Fraction inputTick = m_is.tick();
+    const Fraction inputLastTick = m_is.lastSegment() ? m_is.lastSegment()->tick() : Fraction(-1, 1);
+
+    std::map<voice_idx_t, std::vector<EngravingItem*> > notesToMove;   // destination voice -> notes
+    std::map<Note*, Note*> duplicates;                                  // original -> duplicate
+    std::vector<std::pair<Chord*, Note*> > addedNotes;                  // chord -> duplicate added to it
+    std::set<std::pair<Measure*, track_idx_t> > emptyDestinations;
+    std::vector<Note*> notesToReselect;
+
+    for (Chord* chord : chords) {
+        const voice_idx_t dstVoice = chord->voice() ^ 1;
+        const track_idx_t dstTrack = chord->staffIdx() * VOICES + dstVoice;
+        Segment* seg = chord->segment();
+
+        // never merge into an existing chord of the paired voice
+        if (EngravingItem* dst = seg->element(dstTrack); dst && dst->isChord()) {
+            continue;
+        }
+
+        Note* noteToMove = nullptr;
+        if (chord->notes().size() == 1) {
+            Note* orig = chord->notes().front();
+            Note* dup = Factory::createNote(chord);
+            dup->setParent(chord);
+            dup->setTrack(chord->track());
+            dup->setNval(orig->noteVal());
+            dup->setHeadType(orig->headType());
+            undoAddElement(dup);
+            duplicates[orig] = dup;
+            addedNotes.push_back({ chord, dup });
+            noteToMove = dup;
+            notesToReselect.push_back(orig);
+        } else if (chord->notes().size() == 2) {
+            noteToMove = (chord->voice() % 2 == 0) ? chord->downNote() : chord->upNote();
+            notesToReselect.push_back(noteToMove == chord->downNote() ? chord->upNote() : chord->downNote());
+        } else {
+            continue;
+        }
+
+        Measure* m = chord->measure();
+        if (!trackHasChordRestsInMeasure(m, dstTrack)) {
+            emptyDestinations.insert({ m, dstTrack });
+        }
+        notesToMove[dstVoice].push_back(noteToMove);
+    }
+
+    for (auto& [dstVoice, notes] : notesToMove) {
+        selection().clear();
+        select(notes, SelectType::ADD, muse::nidx);
+        changeSelectedElementsVoice(dstVoice);
+    }
+
+    // a duplicate that could not be moved (e.g. a chord in the other voice overlaps) must not stay behind
+    for (auto& [chord, dup] : addedNotes) {
+        if (muse::contains(chord->notes(), dup)) {
+            if (Tie* t = dup->tieFor()) {
+                undoRemoveElement(t);
+            }
+            if (Tie* t = dup->tieBack()) {
+                undoRemoveElement(t);
+            }
+            undoRemoveElement(dup);
+        }
+    }
+
+    // Tied doubled notes get a second tie in the other voice (drawn below/above the first one).
+    // The neighbour may have been doubled now or by an earlier double stem.
+    auto counterpart = [this](const Note* n) -> Note* {
+        const Chord* c = n->chord();
+        const track_idx_t track = c->staffIdx() * VOICES + (c->voice() ^ 1);
+        EngravingItem* e = c->segment()->element(track);
+        if (!e || !e->isChord()) {
+            return nullptr;
+        }
+        for (Note* other : toChord(e)->notes()) {
+            if (other->pitch() == n->pitch() && other->tpc() == n->tpc()) {
+                return other;
+            }
+        }
+        return nullptr;
+    };
+    auto addTie = [this](Note* from, Note* to) {
+        if (!from || !to || from->tieFor() || to->tieBack()) {
+            return;
+        }
+        Tie* tie = Factory::createTie(this->dummy());
+        tie->setStartNote(from);
+        tie->setEndNote(to);
+        tie->setTick(from->tick());
+        tie->setTick2(to->tick());
+        tie->setTrack(from->track());
+        undoAddElement(tie);
+    };
+    for (const auto& [orig, dup] : duplicates) {
+        Note* copy = counterpart(orig);
+        if (!copy) {
+            continue;   // not moved
+        }
+        if (Tie* t = orig->tieFor(); t && !t->isPartialTie() && t->endNote()) {
+            addTie(copy, counterpart(t->endNote()));
+        }
+        if (Tie* t = orig->tieBack(); t && !t->isPartialTie() && t->startNote()) {
+            addTie(counterpart(t->startNote()), copy);
+        }
+    }
+
+    // remove the rests created while filling a previously empty voice
+    for (const auto& [m, track] : emptyDestinations) {
+        for (size_t guard = 0; guard < 256; ++guard) {
+            Rest* rest = nullptr;
+            for (Segment* s = m->first(SegmentType::ChordRest); s; s = s->next(SegmentType::ChordRest)) {
+                EngravingItem* e = s->element(track);
+                if (e && e->isRest() && !toRest(e)->isGap() && !toRest(e)->tuplet()) {
+                    rest = toRest(e);
+                    break;
+                }
+            }
+            if (!rest) {
+                break;
+            }
+            deleteItem(rest);
+        }
+    }
+
+    selection().clear();
+    if (wasRange) {
+        selection().setRangeTicks(rangeTick1, rangeTick2, rangeStaff1, rangeStaff2);
+    } else {
+        std::vector<EngravingItem*> toSelect;
+        for (Note* n : notesToReselect) {
+            if (n->chord() && muse::contains(n->chord()->notes(), n)) {
+                toSelect.push_back(n);
+            }
+        }
+        if (!toSelect.empty()) {
+            select(toSelect, SelectType::ADD, muse::nidx);
+        }
+    }
+
+    if (noteEntry) {
+        m_is.setTrack(inputTrack);
+        if (Segment* s = tick2segment(inputTick, false, SegmentType::ChordRest)) {
+            m_is.setSegment(s);
+        }
+        if (inputLastTick >= Fraction(0, 1)) {
+            if (Segment* ls = tick2segment(inputLastTick, false, SegmentType::ChordRest)) {
+                m_is.setLastSegment(ls);
+            }
+        }
+    }
+
+    setLayoutAll();
+}
+
+//---------------------------------------------------------
+//   cmdImplodeIdenticalRests
+//    In the selection, removes rests in voices 2-4 that coincide with a rest in voice 1
+//    of the same position and duration, so only the voice 1 rest remains.
+//---------------------------------------------------------
+
+void Score::cmdImplodeIdenticalRests()
+{
+    const Selection& sel = selection();
+    if (sel.isNone()) {
+        return;
+    }
+
+    // (segment, staff) pairs to look at
+    std::vector<std::pair<Segment*, staff_idx_t> > positions;
+    if (sel.isRange()) {
+        for (staff_idx_t staffIdx = sel.staffStart(); staffIdx < sel.staffEnd(); ++staffIdx) {
+            for (Segment* s = sel.startSegment(); s && s != sel.endSegment(); s = s->next1(SegmentType::ChordRest)) {
+                if (s->isChordRestType()) {
+                    positions.push_back({ s, staffIdx });
+                }
+            }
+        }
+    } else {
+        std::set<std::pair<Segment*, staff_idx_t> > seen;
+        for (EngravingItem* e : sel.elements()) {
+            ChordRest* cr = nullptr;
+            if (e->isNote()) {
+                cr = toNote(e)->chord();
+            } else if (e->isChordRest()) {
+                cr = toChordRest(e);
+            }
+            if (!cr || !cr->segment() || (cr->isChord() && toChord(cr)->isGrace())) {
+                continue;
+            }
+            auto key = std::make_pair(cr->segment(), cr->staffIdx());
+            if (seen.insert(key).second) {
+                positions.push_back(key);
+            }
+        }
+    }
+
+    std::vector<Rest*> toRemove;
+    for (const auto& [seg, staffIdx] : positions) {
+        const track_idx_t baseTrack = staffIdx * VOICES;
+        EngravingItem* e1 = seg->element(baseTrack);
+        if (!e1 || !e1->isRest() || toRest(e1)->isGap()) {
+            continue;
+        }
+        Rest* r1 = toRest(e1);
+        for (voice_idx_t v = 1; v < VOICES; ++v) {
+            EngravingItem* ev = seg->element(baseTrack + v);
+            if (!ev || !ev->isRest()) {
+                continue;
+            }
+            Rest* rv = toRest(ev);
+            if (rv->isGap() || rv->tuplet() || r1->tuplet()) {
+                continue;
+            }
+            if (rv->actualTicks() == r1->actualTicks()) {
+                toRemove.push_back(rv);
+            }
+        }
+    }
+
+    for (Rest* r : toRemove) {
+        // an earlier deletion may already have merged or removed this rest
+        Segment* s = r->segment();
+        if (!s || s->element(r->track()) != r || r->isGap()) {
+            continue;
+        }
+        deleteItem(r);
+    }
+
+    setLayoutAll();
 }
 
 std::set<staff_idx_t> Score::staffIdxSetFromRange(const track_idx_t trackFrom, const track_idx_t trackTo, StaffAccepted staffAccepted) const

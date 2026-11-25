@@ -592,8 +592,8 @@ engraving::BarLineType Convert::barlineFromMEI(const libmei::data_BARRENDITION m
     case (libmei::BARRENDITION_dblsegno):
         warning = true;
         return engraving::BarLineType::DOUBLE;
+    case (libmei::BARRENDITION_invis): return engraving::BarLineType::BLANK;
     case (libmei::BARRENDITION_segno):
-    case (libmei::BARRENDITION_invis):
         warning = true;
         return engraving::BarLineType::SINGLE;
     default:
@@ -615,6 +615,7 @@ libmei::data_BARRENDITION Convert::barlineToMEI(const engraving::BarLineType bar
     case (engraving::BarLineType::DOTTED): return libmei::BARRENDITION_dotted;
     case (engraving::BarLineType::HEAVY): return libmei::BARRENDITION_heavy;
     case (engraving::BarLineType::DOUBLE_HEAVY): return libmei::BARRENDITION_dblheavy;
+    case (engraving::BarLineType::BLANK): return libmei::BARRENDITION_invis;
     case (engraving::BarLineType::REVERSE_END):
         LOGD() << "Unsupported engraving::BarLineType::REVERSE_END";
         return libmei::BARRENDITION_dbl;

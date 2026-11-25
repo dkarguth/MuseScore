@@ -102,6 +102,16 @@ public:
     virtual void setUseNoteInputCursorInInputByDuration(bool use) = 0;
     virtual muse::async::Notification useNoteInputCursorInInputByDurationChanged() const = 0;
 
+    //! Lyrics entry: whether Shift+Space moves back to the previous syllable (otherwise it acts like Space)
+    virtual bool lyricsShiftSpaceMovesBack() const = 0;
+    virtual void setLyricsShiftSpaceMovesBack(bool value) = 0;
+    virtual muse::async::Notification lyricsShiftSpaceMovesBackChanged() const = 0;
+
+    //! Lyrics entry: whether the text formatting popup is shown
+    virtual bool showTextStylePopupForLyrics() const = 0;
+    virtual void setShowTextStylePopupForLyrics(bool value) = 0;
+    virtual muse::async::Notification showTextStylePopupForLyricsChanged() const = 0;
+
     virtual int selectionProximity() const = 0;
     virtual void setSelectionProximity(int proximity) = 0;
     virtual muse::async::Channel<int> selectionProximityChanged() const = 0;

@@ -79,6 +79,11 @@ class NoteInputPreferencesModel : public QObject, public muse::Contextable, publ
     Q_PROPERTY(
         bool autoUpdateFretboardDiagrams READ autoUpdateFretboardDiagrams WRITE setAutoUpdateFretboardDiagrams NOTIFY autoUpdateFretboardDiagramsChanged FINAL)
 
+    Q_PROPERTY(
+        bool lyricsShiftSpaceMovesBack READ lyricsShiftSpaceMovesBack WRITE setLyricsShiftSpaceMovesBack NOTIFY lyricsShiftSpaceMovesBackChanged FINAL)
+    Q_PROPERTY(
+        bool showTextStylePopupForLyrics READ showTextStylePopupForLyrics WRITE setShowTextStylePopupForLyrics NOTIFY showTextStylePopupForLyricsChanged FINAL)
+
     muse::GlobalInject<muse::midiremote::IMidiRemoteConfiguration> midiRemoteConfiguration;
     muse::GlobalInject<notation::INotationConfiguration> notationConfiguration;
     muse::GlobalInject<playback::IPlaybackConfiguration> playbackConfiguration;
@@ -116,6 +121,8 @@ public:
     bool warnGuitarBends() const;
 
     bool autoUpdateFretboardDiagrams() const;
+    bool lyricsShiftSpaceMovesBack() const;
+    bool showTextStylePopupForLyrics() const;
 
 public slots:
     void setDefaultNoteInputMethod(int value);
@@ -143,6 +150,10 @@ public slots:
 
     void setAutoUpdateFretboardDiagrams(bool value);
 
+    void setLyricsShiftSpaceMovesBack(bool value);
+
+    void setShowTextStylePopupForLyrics(bool value);
+
 signals:
     void defaultNoteInputMethodChanged(int value);
     void addAccidentalDotsArticulationsToNextNoteEnteredChanged(bool value);
@@ -168,5 +179,7 @@ signals:
     void warnGuitarBendsChanged(bool value);
 
     void autoUpdateFretboardDiagramsChanged(bool value);
+    void lyricsShiftSpaceMovesBackChanged(bool value);
+    void showTextStylePopupForLyricsChanged(bool value);
 };
 }

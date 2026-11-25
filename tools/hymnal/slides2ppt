@@ -1,0 +1,770 @@
+#! /usr/bin/perl
+
+#***********************************************
+# Authors: David Karguth
+# Created: Tue 24 Nov 2026 10:45:00 PM CST
+# Filename: slides2ppt
+# Description: Turns a MuseScore slides score (made with Tools > Convert to slides)
+#              into a presentation: PPTX, PPT, PDF, or PNG images with slide headers
+#***********************************************
+
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptions :config no_ignore_case);
+use File::Slurp qw(read_file write_file);
+use File::Temp qw(tempdir);
+use File::Basename qw(basename dirname);
+use File::Path qw(make_path);
+use File::Spec;
+use Archive::Zip qw(:ERROR_CODES :CONSTANTS);
+use Pod::Usage qw(pod2usage);
+# --------------------------- C O M M A N D   L I N E   O P T I O N S -------------------------
+
+my %options;
+my $exitFlag = 0;
+my $verbose = 0;
+my @formats;
+my %validFormats = (png => 1, pdf => 1, pptx => 1, ppt => 1);
+$options{resolution} = 300;
+$options{font} = 'Times-Roman';
+$options{headerSize} = 14;
+$options{footerSize} = 9;
+$SIG{INT}  = \&signal_handler;
+
+GetOptions(
+    'f|format=s'        => \@formats,
+    'o|outputDir=s'     => \$options{outputDir},
+    'M|mscore=s'        => \$options{mscore},
+    'r|resolution=i'    => \$options{resolution},
+    'c|chorusOnce'      => \$options{chorusOnce},
+    'F|font=s'          => \$options{font},
+    's|headerSize=f'    => \$options{headerSize},
+    'S|footerSize=f'    => \$options{footerSize},
+    'k|keepTemp'        => \$options{keepTemp},
+    'v|verbose+'        => \$options{verbose},
+    'm|man'             => \$options{man},
+    'h|help'            => \$options{help}
+) or pod2usage(2);
+
+# ---------------------------- A R G U M E N T   V A L I D A T I O N --------------------------
+
+if(defined($options{verbose})) {
+    $verbose = $options{verbose};
+}
+
+# print usage information if --help or --man was specified and then exit
+if(defined($options{help})) {
+    pod2usage(1);
+} elsif(defined($options{man})) {
+    pod2usage(-verbose => 2);
+}
+
+# formats: repeatable and/or comma separated, default pptx
+@formats = map { split(/,/, lc($_)) } @formats;
+@formats = ('pptx') if(!@formats);
+foreach my $format (@formats) {
+    if(!$validFormats{$format}) {
+        print("Invalid format '$format' (use png, pdf, pptx or ppt)\n");
+        $exitFlag = 1;
+    }
+}
+my %wanted = map { $_ => 1 } @formats;
+
+# input files
+if(!@ARGV) {
+    print("Missing input file: a slides score (.mscz) made with Tools > Convert to slides\n");
+    $exitFlag = 1;
+}
+foreach my $file (@ARGV) {
+    if(!-e $file) {
+        print("No such file '$file'\n");
+        $exitFlag = 1;
+    } elsif($file !~ /\.mscz$/i) {
+        print("Not a MuseScore file '$file' (expected .mscz)\n");
+        $exitFlag = 1;
+    }
+}
+
+if($options{resolution} < 50 or $options{resolution} > 1200) {
+    print("Invalid resolution '$options{resolution}' (use 50 to 1200 dpi)\n");
+    $exitFlag = 1;
+}
+
+# MuseScore executable: option, $MSCORE, the local development build, or mscore on the PATH
+if(!defined($options{mscore})) {
+    my $devBuild = "$ENV{HOME}/repos/MuseScore/builds/qt69/install/bin/mscore";
+    if(defined($ENV{MSCORE})) {
+        $options{mscore} = $ENV{MSCORE};
+    } elsif(-x $devBuild) {
+        $options{mscore} = $devBuild;
+    } else {
+        $options{mscore} = 'mscore';
+    }
+}
+
+# the image tools are needed for png, pdf and the header text
+if(($wanted{png} or $wanted{pdf}) and !findProgram('convert')) {
+    print("ImageMagick 'convert' not found (needed for png and pdf output)\n");
+    $exitFlag = 1;
+}
+if($wanted{ppt} and !findProgram('soffice')) {
+    print("LibreOffice 'soffice' not found (needed for .ppt output).\n" .
+          "Install it with: sudo apt install libreoffice-impress\n");
+    $exitFlag = 1;
+}
+
+if($exitFlag) {
+    exit(1);
+}
+
+# run MuseScore without a display
+$ENV{QT_QPA_PLATFORM} = 'offscreen' if(!defined($ENV{QT_QPA_PLATFORM}));
+$ENV{MU_QT_QPA_PLATFORM} = 'offscreen' if(!defined($ENV{MU_QT_QPA_PLATFORM}));
+
+# ------------------------------ M A I N   P R O G R A M   C O D E ----------------------------
+
+foreach my $file (@ARGV) {
+    processScore($file);
+}
+
+exit;
+
+# ----------------------------------- S U B R O U T I N E S -----------------------------------
+
+sub processScore {
+    my $file = $_[0];
+    print("Reading '$file'\n");
+
+    my %meta = readMeta($file);
+    my $title = $meta{slidesTitle};
+    if(!defined($title) or $title eq '') {
+        $title = basename($file);
+        $title =~ s/\.mscz$//i;
+    }
+    my $safeTitle = safeFilename($title);
+    my $outputDir = defined($options{outputDir}) ? $options{outputDir} : dirname($file);
+    make_path($outputDir) if(!-d $outputDir);
+
+    my $tmpDir = tempdir('slides2ppt-XXXXXX', TMPDIR => 1, CLEANUP => !$options{keepTemp});
+    print("Working in '$tmpDir'\n") if($verbose or $options{keepTemp});
+
+    # page images from MuseScore, one per slide
+    my @pages = exportPages($file, $tmpDir);
+    my @labels = split(/,/, $meta{slidesPages});
+    if(@labels != @pages) {
+        print("Warning: the score lists " . scalar(@labels) . " slides but MuseScore exported " .
+              scalar(@pages) . " pages. Open the score in MuseScore and save it to refresh the slide list.\n");
+    }
+    my $count = @labels < @pages ? scalar(@labels) : scalar(@pages);
+    my ($width, $height) = pngSize($pages[0]);
+
+    # slides in page order
+    my @slides;
+    foreach my $i (0..$count - 1) {
+        my %slide = (label => $labels[$i], image => $pages[$i]);
+        if($labels[$i] =~ /^C-(\d+)$/) {
+            $slide{chorus} = 1;
+            $slide{header} = "$labels[$i] - $title";
+        } elsif($labels[$i] =~ /^(\d+)-(\d+)$/) {
+            $slide{verse} = $1;
+            $slide{header} = "$labels[$i] - $title";
+        } else {
+            print("Warning: unknown slide label '$labels[$i]'\n");
+            $slide{header} = $labels[$i];
+        }
+        push(@slides, \%slide);
+    }
+
+    # presentation order: each verse followed by the chorus, unless --chorusOnce
+    my @chorus = grep { $_->{chorus} } @slides;
+    my @sequence;
+    if($options{chorusOnce} or !@chorus) {
+        @sequence = @slides;
+    } else {
+        my $verses = $meta{slidesVerses} || 1;
+        foreach my $verse (1..$verses) {
+            push(@sequence, grep { defined($_->{verse}) and $_->{verse} == $verse } @slides);
+            push(@sequence, @chorus);
+        }
+    }
+
+    my $footer = creditsText($meta{slidesLyricist}, $meta{slidesComposer});
+    print("Song: '$title', " . scalar(@slides) . " slides, " . scalar(@sequence) .
+          " in the presentation\n");
+
+    # header text burned into images for png and pdf
+    if($wanted{png} or $wanted{pdf}) {
+        my $first = $sequence[0];
+        foreach my $slide (@slides) {
+            $slide->{burned} = "$tmpDir/burned-$slide->{label}.png";
+            burnText($slide->{image}, $slide->{burned}, $slide->{header},
+                     $slide == $first ? $footer : '');
+        }
+    }
+
+    if($wanted{png}) {
+        foreach my $slide (@slides) {
+            my $name = File::Spec->catfile($outputDir, "$safeTitle - $slide->{label}.png");
+            write_file($name, {binmode => ':raw'}, scalar(read_file($slide->{burned}, binmode => ':raw')));
+            print("Wrote '$name'\n");
+        }
+    }
+
+    if($wanted{pdf}) {
+        my $name = File::Spec->catfile($outputDir, "$safeTitle.pdf");
+        writePdf($name, [ map { $_->{burned} } @sequence ]);
+        print("Wrote '$name'\n");
+    }
+
+    if($wanted{pptx} or $wanted{ppt}) {
+        my $pptx = $wanted{pptx} ? File::Spec->catfile($outputDir, "$safeTitle.pptx")
+                                 : File::Spec->catfile($tmpDir, "$safeTitle.pptx");
+        writePptx($pptx, \@sequence, $width, $height, $footer, $title);
+        print("Wrote '$pptx'\n") if($wanted{pptx});
+
+        if($wanted{ppt}) {
+            convertToPpt($pptx, $outputDir);
+            print("Wrote '" . File::Spec->catfile($outputDir, "$safeTitle.ppt") . "'\n");
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# reads the slides metadata (score properties) from the score file inside the .mscz
+sub readMeta {
+    my $file = $_[0];
+    my $zip = Archive::Zip->new();
+    if($zip->read($file) != AZ_OK) {
+        die("Unable to read '$file'\n");
+    }
+
+    my ($member) = grep { $_->fileName() =~ /\.mscx$/ and $_->fileName() !~ m{^Excerpts/} } $zip->members();
+    die("No score found in '$file'\n") if(!$member);
+    my $xml = $zip->contents($member->fileName());
+
+    my %meta;
+    while($xml =~ m{<metaTag name="([^"]+)">(.*?)</metaTag>}sg) {
+        $meta{$1} = unescapeXml($2);
+    }
+    $meta{$_} = '' foreach(grep { !defined($meta{$_}) }
+        qw(slidesTitle slidesComposer slidesLyricist slidesVerses slidesPages));
+
+    if(!defined($meta{slidesFormat}) or $meta{slidesPages} eq '') {
+        die("'$file' has no slide information. Make it with Tools > Convert to slides in MuseScore\n" .
+            "(and save it at least once with this version).\n");
+    }
+    print("Metadata: " . join(', ', map { "$_=$meta{$_}" } sort(grep { /^slides/ } keys(%meta))) . "\n") if($verbose);
+    return %meta;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# exports every page of the score as a PNG, returns the files in page order
+sub exportPages {
+    my ($file, $tmpDir) = @_;
+    my $out = "$tmpDir/page.png";
+    my @command = ($options{mscore}, '-r', $options{resolution}, '-o', $out, $file);
+    print("Running: @command\n") if($verbose);
+
+    my $log = "$tmpDir/mscore.log";
+    my $pid = fork();
+    die("fork failed: $!\n") if(!defined($pid));
+    if($pid == 0) {
+        open(STDOUT, '>', $log);
+        open(STDERR, '>&', \*STDOUT);
+        exec(@command) or exit(127);
+    }
+    waitpid($pid, 0);
+    my $status = $? >> 8;
+
+    my @pages = sort { pageNumber($a) <=> pageNumber($b) } glob("$tmpDir/page-*.png");
+    @pages = ($out) if(!@pages and -e $out);
+    if($status != 0 or !@pages) {
+        print(scalar(read_file($log))) if(-e $log and $verbose);
+        die("MuseScore could not export '$file' (exit code $status). Is '$options{mscore}' the MuseScore program?\n" .
+            "Use -M to give its path, or -v to see its output.\n");
+    }
+    print("Exported " . scalar(@pages) . " pages\n") if($verbose);
+    return @pages;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub pageNumber {
+    my $name = $_[0];
+    return $name =~ /-(\d+)\.png$/ ? $1 : 0;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# "Words: ...  Music: ..." for the first slide
+sub creditsText {
+    my ($lyricist, $composer) = @_;
+    $lyricist = '' if(!defined($lyricist));
+    $composer = '' if(!defined($composer));
+    if($lyricist ne '' and $lyricist eq $composer) {
+        return "Words and Music: $composer";
+    }
+    my @parts;
+    push(@parts, "Words: $lyricist") if($lyricist ne '');
+    push(@parts, "Music: $composer") if($composer ne '');
+    return join('     ', @parts);
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# flattens a page onto white (8-bit RGB) and writes the header (top left) and footer (bottom center)
+sub burnText {
+    my ($in, $out, $header, $footer) = @_;
+    my $dpi = $options{resolution};
+    my $x = int(0.15 * $dpi);
+    my $y = int(0.05 * $dpi);
+    my $footerY = int(0.04 * $dpi);
+
+    my @command = ('convert', '-density', $dpi, $in, '-background', 'white', '-alpha', 'remove', '-alpha', 'off',
+                   '-font', $options{font}, '-fill', 'black',
+                   '-pointsize', $options{headerSize}, '-gravity', 'NorthWest', '-annotate', "+$x+$y", $header);
+    if($footer ne '') {
+        push(@command, '-pointsize', $options{footerSize}, '-gravity', 'South', '-annotate', "+0+$footerY", $footer);
+    }
+    push(@command, '-type', 'TrueColor', '-interlace', 'None', '-define', 'png:color-type=2', "PNG24:$out");
+    print("Running: @command\n") if($verbose > 1);
+    system(@command) == 0 or die("ImageMagick failed on '$in'\n");
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# width and height in pixels of a PNG file
+sub pngSize {
+    my $file = $_[0];
+    my $data = read_file($file, binmode => ':raw');
+    die("'$file' is not a PNG image\n") if(substr($data, 0, 8) ne "\x89PNG\r\n\x1a\n");
+    return unpack('NN', substr($data, 16, 8));
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# writes a PDF with one image per page; pages are sized from the image and resolution.
+# The PNG data is embedded as is (8-bit RGB, non-interlaced), so nothing is recompressed.
+sub writePdf {
+    my ($name, $images) = @_;
+    my $dpi = $options{resolution};
+    my @objects;                   # object number - 1 => body
+    my @pageRefs;
+
+    foreach my $image (@$images) {
+        my $data = read_file($image, binmode => ':raw');
+        my ($width, $height) = unpack('NN', substr($data, 16, 8));
+        my ($depth, $colorType, $interlace) = unpack('CCxxC', substr($data, 24, 5));
+        die("'$image' must be 8-bit RGB without interlacing\n") if($depth != 8 or $colorType != 2 or $interlace != 0);
+
+        # collect the compressed image data from the IDAT chunks
+        my $idat = '';
+        my $pos = 8;
+        while($pos < length($data)) {
+            my ($length, $type) = unpack('Na4', substr($data, $pos, 8));
+            $idat .= substr($data, $pos + 8, $length) if($type eq 'IDAT');
+            $pos += 12 + $length;
+        }
+
+        my $pageWidth = sprintf('%.2f', $width * 72 / $dpi);
+        my $pageHeight = sprintf('%.2f', $height * 72 / $dpi);
+        my $content = "q $pageWidth 0 0 $pageHeight 0 0 cm /Im0 Do Q";
+
+        push(@objects, "<< /Type /XObject /Subtype /Image /Width $width /Height $height /ColorSpace /DeviceRGB " .
+                       "/BitsPerComponent 8 /Filter /FlateDecode " .
+                       "/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns $width >> " .
+                       "/Length " . length($idat) . " >>\nstream\n$idat\nendstream");
+        my $imageRef = scalar(@objects) + 2;  # objects 1 and 2 are the catalog and page tree
+        push(@objects, "<< /Length " . length($content) . " >>\nstream\n$content\nendstream");
+        my $contentRef = scalar(@objects) + 2;
+        push(@objects, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight] " .
+                       "/Resources << /XObject << /Im0 $imageRef 0 R >> >> /Contents $contentRef 0 R >>");
+        push(@pageRefs, scalar(@objects) + 2);
+    }
+
+    unshift(@objects, "<< /Type /Catalog /Pages 2 0 R >>",
+                      "<< /Type /Pages /Kids [" . join(' ', map { "$_ 0 R" } @pageRefs) . "] /Count " .
+                      scalar(@pageRefs) . " >>");
+
+    my $pdf = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+    my @offsets;
+    foreach my $i (0..$#objects) {
+        push(@offsets, length($pdf));
+        $pdf .= ($i + 1) . " 0 obj\n$objects[$i]\nendobj\n";
+    }
+    my $xref = length($pdf);
+    $pdf .= "xref\n0 " . (scalar(@objects) + 1) . "\n0000000000 65535 f \n";
+    $pdf .= sprintf("%010d 00000 n \n", $_) foreach(@offsets);
+    $pdf .= "trailer\n<< /Size " . (scalar(@objects) + 1) . " /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
+
+    write_file($name, {binmode => ':raw'}, $pdf) or die("unable to open file $name for output\n");
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# writes a .pptx: each slide shows a page image with the header (and credits on the first
+# slide) as text boxes, so they can still be edited in PowerPoint
+sub writePptx {
+    my ($name, $sequence, $width, $height, $footer, $title) = @_;
+    my $emuPerPixel = 914400 / $options{resolution};
+    my $slideWidth = int($width * $emuPerPixel);
+    my $slideHeight = int($height * $emuPerPixel);
+    my $font = pptFont($options{font});
+    my $ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' .
+             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' .
+             'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    my $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    my $xmlHead = qq{<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n};
+
+    my $zip = Archive::Zip->new();
+    my $add = sub {
+        my ($path, $content) = @_;
+        my $member = $zip->addString($content, $path);
+        $member->desiredCompressionMethod(COMPRESSION_DEFLATED);
+    };
+
+    # one media file per distinct page image
+    my %media;
+    my $mediaCount = 0;
+    foreach my $slide (@$sequence) {
+        next if($media{$slide->{image}});
+        $mediaCount++;
+        $media{$slide->{image}} = "image$mediaCount.png";
+        $add->("ppt/media/image$mediaCount.png", scalar(read_file($slide->{image}, binmode => ':raw')));
+    }
+
+    # slides
+    my $slideCount = @$sequence;
+    foreach my $n (1..$slideCount) {
+        my $slide = $sequence->[$n - 1];
+        my $shapes = pptPicture(2, $slideWidth, $slideHeight);
+        $shapes .= pptTextBox(3, 'Header', $slide->{header}, int(0.15 * 914400), int(0.05 * 914400),
+                              $slideWidth - int(0.3 * 914400), $options{headerSize}, 'l', $font, 0);
+        if($n == 1 and $footer ne '') {
+            my $footerHeight = int($options{footerSize} * 1.4 / 72 * 914400);
+            $shapes .= pptTextBox(4, 'Credits', $footer, 0, $slideHeight - $footerHeight - int(0.04 * 914400),
+                                  $slideWidth, $options{footerSize}, 'ctr', $font, 1);
+        }
+        $add->("ppt/slides/slide$n.xml", $xmlHead .
+            qq{<p:sld $ns><p:cSld><p:spTree>} . pptGroupProps() . $shapes .
+            qq{</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>});
+        $add->("ppt/slides/_rels/slide$n.xml.rels", $xmlHead .
+            qq{<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">} .
+            qq{<Relationship Id="rId1" Type="$rel/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>} .
+            qq{<Relationship Id="rId2" Type="$rel/image" Target="../media/$media{$slide->{image}}"/>} .
+            qq{</Relationships>});
+    }
+
+    # presentation
+    my $slideIds = join('', map { '<p:sldId id="' . (255 + $_) . '" r:id="rId' . ($_ + 5) . '"/>' } 1..$slideCount);
+    $add->('ppt/presentation.xml', $xmlHead .
+        qq{<p:presentation $ns saveSubsetFonts="1">} .
+        qq{<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>} .
+        qq{<p:sldIdLst>$slideIds</p:sldIdLst>} .
+        qq{<p:sldSz cx="$slideWidth" cy="$slideHeight"/><p:notesSz cx="6858000" cy="9144000"/>} .
+        qq{</p:presentation>});
+    my $slideRels = join('', map { qq{<Relationship Id="rId} . ($_ + 5) . qq{" Type="$rel/slide" Target="slides/slide$_.xml"/>} }
+                             1..$slideCount);
+    $add->('ppt/_rels/presentation.xml.rels', $xmlHead .
+        qq{<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">} .
+        qq{<Relationship Id="rId1" Type="$rel/slideMaster" Target="slideMasters/slideMaster1.xml"/>} .
+        qq{<Relationship Id="rId2" Type="$rel/theme" Target="theme/theme1.xml"/>} .
+        qq{<Relationship Id="rId3" Type="$rel/presProps" Target="presProps.xml"/>} .
+        qq{<Relationship Id="rId4" Type="$rel/viewProps" Target="viewProps.xml"/>} .
+        qq{<Relationship Id="rId5" Type="$rel/tableStyles" Target="tableStyles.xml"/>} .
+        $slideRels . qq{</Relationships>});
+    $add->('ppt/presProps.xml', $xmlHead . qq{<p:presentationPr $ns/>});
+    $add->('ppt/viewProps.xml', $xmlHead . qq{<p:viewPr $ns/>});
+    $add->('ppt/tableStyles.xml', $xmlHead .
+        qq{<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" } .
+        qq{def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>});
+
+    # slide master, layout and theme (plain white, nothing on them)
+    $add->('ppt/slideMasters/slideMaster1.xml', $xmlHead .
+        qq{<p:sldMaster $ns><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>} .
+        qq{<a:effectLst/></p:bgPr></p:bg><p:spTree>} . pptGroupProps() . qq{</p:spTree></p:cSld>} .
+        qq{<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" } .
+        qq{accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>} .
+        qq{<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>});
+    $add->('ppt/slideMasters/_rels/slideMaster1.xml.rels', $xmlHead .
+        qq{<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">} .
+        qq{<Relationship Id="rId1" Type="$rel/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>} .
+        qq{<Relationship Id="rId2" Type="$rel/theme" Target="../theme/theme1.xml"/>} .
+        qq{</Relationships>});
+    $add->('ppt/slideLayouts/slideLayout1.xml', $xmlHead .
+        qq{<p:sldLayout $ns type="blank" preserve="1"><p:cSld name="Blank"><p:spTree>} . pptGroupProps() .
+        qq{</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>});
+    $add->('ppt/slideLayouts/_rels/slideLayout1.xml.rels', $xmlHead .
+        qq{<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">} .
+        qq{<Relationship Id="rId1" Type="$rel/slideMaster" Target="../slideMasters/slideMaster1.xml"/>} .
+        qq{</Relationships>});
+    $add->('ppt/theme/theme1.xml', $xmlHead . pptTheme());
+
+    # package parts
+    my $slideTypes = join('', map { qq{<Override PartName="/ppt/slides/slide$_.xml" } .
+        qq{ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>} } 1..$slideCount);
+    $add->('[Content_Types].xml', $xmlHead .
+        qq{<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">} .
+        qq{<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>} .
+        qq{<Default Extension="xml" ContentType="application/xml"/>} .
+        qq{<Default Extension="png" ContentType="image/png"/>} .
+        qq{<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>} .
+        qq{<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>} .
+        qq{<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>} .
+        qq{<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>} .
+        qq{<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/>} .
+        qq{<Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/>} .
+        qq{<Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>} .
+        qq{<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>} .
+        qq{<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>} .
+        $slideTypes . qq{</Types>});
+    $add->('_rels/.rels', $xmlHead .
+        qq{<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">} .
+        qq{<Relationship Id="rId1" Type="$rel/officeDocument" Target="ppt/presentation.xml"/>} .
+        qq{<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>} .
+        qq{<Relationship Id="rId3" Type="$rel/extended-properties" Target="docProps/app.xml"/>} .
+        qq{</Relationships>});
+    $add->('docProps/core.xml', $xmlHead .
+        qq{<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" } .
+        qq{xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>} . escapeXml($title) .
+        qq{</dc:title></cp:coreProperties>});
+    $add->('docProps/app.xml', $xmlHead .
+        qq{<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">} .
+        qq{<Application>slides2ppt</Application><Slides>$slideCount</Slides></Properties>});
+
+    if($zip->writeToFileNamed($name) != AZ_OK) {
+        die("unable to open file $name for output\n");
+    }
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub pptGroupProps {
+    return '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' .
+           '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/>' .
+           '<a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# the page image, covering the whole slide
+sub pptPicture {
+    my ($id, $width, $height) = @_;
+    return qq{<p:pic><p:nvPicPr><p:cNvPr id="$id" name="Music"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/>} .
+           qq{</p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/>} .
+           qq{</a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$width" cy="$height"/>} .
+           qq{</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>};
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub pptTextBox {
+    my ($id, $name, $text, $x, $y, $width, $size, $align, $font, $wrap) = @_;
+    my $height = int($size * 1.4 / 72 * 914400);
+    my $wrapAttr = $wrap ? 'square' : 'none';
+    return qq{<p:sp><p:nvSpPr><p:cNvPr id="$id" name="$name"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>} .
+           qq{<p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$width" cy="$height"/></a:xfrm>} .
+           qq{<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>} .
+           qq{<p:txBody><a:bodyPr wrap="$wrapAttr" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0"><a:noAutofit/></a:bodyPr>} .
+           qq{<a:lstStyle/><a:p><a:pPr algn="$align"/><a:r><a:rPr lang="en-US" sz="} . int($size * 100) . qq{" dirty="0">} .
+           qq{<a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:latin typeface="} . escapeXml($font) . qq{"/>} .
+           qq{</a:rPr><a:t>} . escapeXml($text) . qq{</a:t></a:r></a:p></p:txBody></p:sp>};
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# a minimal Office theme (colors, fonts and the required format lists)
+sub pptTheme {
+    my $colors = '';
+    my %scheme = (dk2 => '1F497D', lt2 => 'EEECE1', accent1 => '4F81BD', accent2 => 'C0504D', accent3 => '9BBB59',
+                  accent4 => '8064A2', accent5 => '4BACC6', accent6 => 'F79646', hlink => '0000FF', folHlink => '800080');
+    foreach my $name (qw(dk2 lt2 accent1 accent2 accent3 accent4 accent5 accent6 hlink folHlink)) {
+        $colors .= "<a:$name><a:srgbClr val=\"$scheme{$name}\"/></a:$name>";
+    }
+    my $fill = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
+    my $line = '<a:ln w="9525">' . $fill . '</a:ln>';
+    my $font = '<a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/>';
+    return '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme">' .
+           '<a:themeElements><a:clrScheme name="Office">' .
+           '<a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>' .
+           '<a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>' . $colors . '</a:clrScheme>' .
+           "<a:fontScheme name=\"Office\"><a:majorFont>$font</a:majorFont><a:minorFont>$font</a:minorFont></a:fontScheme>" .
+           '<a:fmtScheme name="Office">' .
+           "<a:fillStyleLst>$fill$fill$fill</a:fillStyleLst>" .
+           "<a:lnStyleLst>$line$line$line</a:lnStyleLst>" .
+           '<a:effectStyleLst>' . ('<a:effectStyle><a:effectLst/></a:effectStyle>' x 3) . '</a:effectStyleLst>' .
+           "<a:bgFillStyleLst>$fill$fill$fill</a:bgFillStyleLst>" .
+           '</a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>';
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# ImageMagick font name to the font name PowerPoint knows
+sub pptFont {
+    my $font = $_[0];
+    return 'Times New Roman' if($font =~ /^Times/i);
+    $font =~ s/-(Regular|Roman)$//i;
+    $font =~ s/-/ /g;
+    return $font;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+# .ppt via LibreOffice
+sub convertToPpt {
+    my ($pptx, $outputDir) = @_;
+    my @command = ('soffice', '--headless', '--convert-to', 'ppt', '--outdir', $outputDir, $pptx);
+    print("Running: @command\n") if($verbose);
+    system(@command) == 0 or die("LibreOffice could not convert '$pptx' to .ppt\n");
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub findProgram {
+    my $name = $_[0];
+    foreach my $dir (split(/:/, $ENV{PATH})) {
+        return 1 if(-x "$dir/$name");
+    }
+    return 0;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub safeFilename {
+    my $name = $_[0];
+    $name =~ s{[/\\:*?"<>|]}{_}g;
+    return $name;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub escapeXml {
+    my $text = $_[0];
+    $text =~ s/&/&amp;/g;
+    $text =~ s/</&lt;/g;
+    $text =~ s/>/&gt;/g;
+    $text =~ s/"/&quot;/g;
+    return $text;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub unescapeXml {
+    my $text = $_[0];
+    $text =~ s/&lt;/</g;
+    $text =~ s/&gt;/>/g;
+    $text =~ s/&quot;/"/g;
+    $text =~ s/&apos;/'/g;
+    $text =~ s/&#(\d+);/chr($1)/ge;
+    $text =~ s/&amp;/&/g;
+    return $text;
+}
+
+# ---------------------------------------------------------------------------------------------------
+
+sub signal_handler {
+    print("\n\nExiting...\n\n");
+    exit(1);
+}
+
+# ----------------------------- U S A G E   I N F O R M A T I O N -----------------------------
+
+__END__
+
+=head1 NAME
+
+slides2ppt - turn a MuseScore slides score into a presentation
+
+=head1 SYNOPSIS
+
+slides2ppt [options] SONG.mscz [SONG2.mscz ...]
+
+Options:
+     -h
+     -m
+     -f [png|pdf|pptx|ppt]
+     -o [DIRECTORY]
+     -M [MSCORE PATH]
+     -r [DPI]
+     -c
+     -F [FONT]
+     -s [POINTS]
+     -S [POINTS]
+     -k
+     -v
+
+=head1 OPTIONS
+
+=over
+
+=item B<--help [-h]>
+
+Prints a brief help message and exits
+
+=item B<--man [-m]>
+
+Prints the full manual page and exits
+
+=item B<--format [-f]>
+
+Output format: B<pptx> (default), B<ppt>, B<pdf> or B<png>. Repeat the option or separate
+formats with commas to make several, e.g. B<-f pptx,pdf>. B<png> writes one image per slide
+named "Song Title - 1-2.png" or "Song Title - C-1.png" with the header already on it.
+B<ppt> needs LibreOffice.
+
+=item B<--outputDir [-o]>
+
+Directory for the output files. Default: the directory of the score.
+
+=item B<--mscore [-M]>
+
+Path to the MuseScore program. Default: $MSCORE, then the local development build, then
+B<mscore> on the PATH.
+
+=item B<--resolution [-r]>
+
+Resolution of the slide images in dots per inch (default 300).
+
+=item B<--chorusOnce [-c]>
+
+Show the chorus once, at the end, instead of after every verse.
+
+=item B<--font [-F]>
+
+Font for the header and credits, as an ImageMagick font name (default Times-Roman;
+see B<convert -list font>). In .pptx files the matching font name is used.
+
+=item B<--headerSize [-s]>
+
+Header font size in points (default 14).
+
+=item B<--footerSize [-S]>
+
+Credits font size in points (default 9).
+
+=item B<--keepTemp [-k]>
+
+Keep the temporary directory with the exported pages.
+
+=item B<--verbose [-v]>
+
+Produces more output. Use twice to see every command that is run.
+
+=back
+
+=head1 DESCRIPTION
+
+B<This program> takes a score made with B<Tools E<gt> Convert to slides> in MuseScore, exports
+its pages with MuseScore and turns them into a presentation. Each verse slide gets the header
+"x-y - Song Title" (verse x, slide y of that verse) and each chorus slide the header
+"C-z - Song Title" (slide z of the chorus).
+The first slide also shows the lyricist and composer in small text at the bottom.
+
+The slide list comes from the slides information MuseScore stores in the score when it is
+saved, so save the score after changing its layout.
+
+=cut
+
+#---------------------End of File: slides2ppt-------------------

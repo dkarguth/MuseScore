@@ -666,6 +666,10 @@ void TRead::read(StaffText* t, XmlReader& xml, ReadContext& ctx)
             SoundFlag* flag = Factory::createSoundFlag(t);
             read(flag, xml, ctx);
             t->setSoundFlag(flag);
+        } else if (tag == "chorusTag") {
+            t->setIsChorusTag(xml.readBool());
+        } else if (tag == "verseTag") {
+            t->setVerseTag(xml.readInt());
         } else if (!readProperties(static_cast<StaffTextBase*>(t), xml, ctx)) {
             xml.unknown();
         }

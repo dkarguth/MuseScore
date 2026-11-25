@@ -201,6 +201,8 @@ private:
     void handleLeftClickRelease(const QPointF& releasePoint);
 
     bool startTextEditingAllowed() const;
+    bool textStylePopupAllowed(const TextBase* item) const;
+    bool isRemappedLyricsShiftSpace(const QKeyEvent* event) const;
     void updateTextCursorPosition();
 
     bool isAnchorEditingEvent(QKeyEvent* event) const;

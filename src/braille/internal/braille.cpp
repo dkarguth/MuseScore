@@ -1700,6 +1700,7 @@ QString Braille::brailleBarline(BarLine* barline)
     //case BarLineType::REVERSE_FINALE: // duplicate of the above, alternative name
     case BarLineType::HEAVY:
     case BarLineType::DOUBLE_HEAVY:
+    case BarLineType::BLANK:
         break; // ToDo ?!
     }
 

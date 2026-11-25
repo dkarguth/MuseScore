@@ -21,6 +21,8 @@
  */
 #include "applicationactioncontroller.h"
 
+#include "project/inotationproject.h"
+
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDragEnterEvent>
@@ -51,6 +53,12 @@ void ApplicationActionController::init()
 {
     dispatcher()->reg(this, "quit", [this](const ActionData& args) {
         bool isAllInstances = args.count() > 0 ? args.arg<bool>(0) : true;
+
+        // File > Quit in the window of a slides score (made with Tools > Convert to slides) closes just
+        // that window, so the score it was made from stays open
+        if (args.count() == 0 && isSlidesScoreWindow() && multiwindowsProvider()->windowCount() > 1) {
+            isAllInstances = false;
+        }
         muse::io::path_t installatorPath = args.count() > 1 ? args.arg<muse::io::path_t>(1) : "";
 
         QTimer::singleShot(0, [this, isAllInstances, installatorPath]() {
@@ -221,6 +229,13 @@ bool ApplicationActionController::onDropEvent(QDropEvent* event)
     }
 
     return false;
+}
+
+bool ApplicationActionController::isSlidesScoreWindow() const
+{
+    const project::INotationProjectPtr project = globalContext()->currentProject();
+    // "slidesFormat" is the score property written by the slides converter (see engraving/editing/hymnaltools.h)
+    return project && project->metaInfo().additionalTags.contains(QStringLiteral("slidesFormat"));
 }
 
 bool ApplicationActionController::quit(bool isAllInstances, const muse::io::path_t& installerPath)

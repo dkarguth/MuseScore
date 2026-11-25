@@ -85,6 +85,7 @@ private:
     void updateVoicesState();
     void updateArticulationsState();
     void updateRestState();
+    void updateBreakBeamsState();
     void updateAddState();
 
     muse::uicomponents::MenuItem* makeActionItem(const muse::ui::UiAction& action, const QString& section,

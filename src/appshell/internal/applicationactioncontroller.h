@@ -95,6 +95,7 @@ private:
     void setupConnections();
 
     bool quit(bool isAllInstances, const muse::io::path_t& installerPath = muse::io::path_t());
+    bool isSlidesScoreWindow() const;
     void restart();
 
     void toggleFullScreen();

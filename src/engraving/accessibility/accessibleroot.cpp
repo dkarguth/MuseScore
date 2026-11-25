@@ -56,11 +56,14 @@ void AccessibleRoot::setFocusedElement(AccessibleItemPtr e, bool voiceStaffInfoC
     AccessibleItemWeakPtr old = m_focusedElement;
     updateStaffInfo(e, old, voiceStaffInfoChange);
 
-    if (auto oldItem = old.lock()) {
+    // Update the focused element before notifying: the accessibility controller checks that
+    // each item's reported state already matches the change (otherwise it drops the event).
+    m_focusedElement = e;
+
+    if (auto oldItem = old.lock(); oldItem && oldItem != e) {
         oldItem->notifyAboutFocus(false);
     }
 
-    m_focusedElement = e;
     if (auto newItem = m_focusedElement.lock()) {
         newItem->notifyAboutFocus(true);
     }

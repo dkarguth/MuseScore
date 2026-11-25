@@ -32,6 +32,8 @@
 #include "internal/notationactionsshortcutsmigrator.h"
 
 #include "widgets/breaksdialog.h"
+#include "widgets/splitmeasuresdialog.h"
+#include "widgets/slidesdialog.h"
 #include "widgets/editstaff.h"
 #include "widgets/editstringdata.h"
 #include "widgets/editstyle.h"
@@ -79,6 +81,8 @@ void NotationSceneModule::resolveImports()
         ir->registerWidgetUri<PageSettings>(Uri("musescore://notation/pagesettings"));
         ir->registerWidgetUri<MeasurePropertiesDialog>(Uri("musescore://notation/measureproperties"));
         ir->registerWidgetUri<BreaksDialog>(Uri("musescore://notation/breaks"));
+        ir->registerWidgetUri<SplitMeasuresDialog>(Uri("musescore://notation/splitmeasures"));
+        ir->registerWidgetUri<SlidesDialog>(Uri("musescore://notation/convertslides"));
         ir->registerWidgetUri<EditStaff>(Uri("musescore://notation/staffproperties"));
         ir->registerWidgetUri<EditStringData>(Uri("musescore://notation/editstrings"));
         ir->registerWidgetUri<TransposeDialog>(Uri("musescore://notation/transpose"));

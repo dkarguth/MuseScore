@@ -19,6 +19,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+#include "../editing/hymnaltools.h"
 #include "mscsaver.h"
 
 #include "global/io/buffer.h"
@@ -49,6 +50,9 @@ bool MscSaver::writeMscz(MasterScore* score, MscWriter& mscWriter, bool createTh
     IF_ASSERT_FAILED(mscWriter.isOpened()) {
         return false;
     }
+
+    // Slides scores: keep the slide list in the file in sync with the current layout
+    hymnal::updateSlidesInfo(score);
 
     // Write style of MasterScore
     {

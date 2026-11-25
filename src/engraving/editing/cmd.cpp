@@ -1154,6 +1154,10 @@ Segment* Score::setNoteRest(Segment* segment, track_idx_t track, NoteVal nval, F
                 chord->setDurationType(d);
                 chord->setTicks(d.fraction());
                 chord->setStemDirection(stemDirection);
+                if (is.noteEntryMode() && is.beamMode() == BeamMode::NONE) {
+                    // "Break beams" toggle in note input: newly entered notes are not beamed
+                    chord->setBeamMode(BeamMode::NONE);
+                }
                 chord->add(note);
                 if (cr && cr->isChord()) {
                     std::vector<Chord*> graceNotes = toChord(cr)->graceNotes();

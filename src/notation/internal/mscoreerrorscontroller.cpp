@@ -183,6 +183,14 @@ void MScoreErrorsController::checkAndShowMScoreError()
         title = muse::trc("notation", "Can’t explode or implode");
         message = muse::trc("notation", "Cannot explode or implode between different local time signatures");
         break;
+    case MsError::NO_MEASURE_LAYOUT_IN_CLIPBOARD:
+        title = muse::trc("notation", "Clipboard does not contain complete measures");
+        message = muse::trc("notation", "Copy a range of complete measures and try again");
+        break;
+    case MsError::DEST_NOT_MEASURE_START:
+        title = muse::trc("notation", "Cannot paste with measure layout here");
+        message = muse::trc("notation", "Please select the first measure of the destination and try again");
+        break;
     }
 
     m_currentDialogError = err;

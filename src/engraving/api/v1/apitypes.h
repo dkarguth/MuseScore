@@ -873,6 +873,7 @@ enum class BarLineType {
     REVERSE_FINALE    = int(mu::engraving::BarLineType::REVERSE_FINALE),
     HEAVY             = int(mu::engraving::BarLineType::HEAVY),
     DOUBLE_HEAVY      = int(mu::engraving::BarLineType::DOUBLE_HEAVY),
+    BLANK             = int(mu::engraving::BarLineType::BLANK),
 };
 Q_ENUM_NS(BarLineType);
 

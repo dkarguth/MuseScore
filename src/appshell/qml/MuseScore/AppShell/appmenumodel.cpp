@@ -253,6 +253,7 @@ MenuItem* AppMenuModel::makeEditMenu()
         makeMenuItem("action://notation/paste"),
         makeMenuItem("notation-paste-half"),
         makeMenuItem("notation-paste-double"),
+        makeMenuItem("notation-paste-measure-layout"),
         makeMenuItem("notation-swap"),
         makeMenuItem("action://notation/delete"),
         makeSeparator(),
@@ -381,11 +382,14 @@ MenuItem* AppMenuModel::makeToolsMenu()
         makeMenuItem("voice-x14"),
         makeMenuItem("voice-x23"),
         makeMenuItem("voice-x24"),
-        makeMenuItem("voice-x34")
+        makeMenuItem("voice-x34"),
+        makeSeparator(),
+        makeMenuItem("double-stem")
     };
 
     MenuItemList measuresItems {
         makeMenuItem("split-measure"),
+        makeMenuItem("split-measures-at"),
         makeMenuItem("join-measures")
     };
 
@@ -400,6 +404,11 @@ MenuItem* AppMenuModel::makeToolsMenu()
         makeSeparator(),
         makeMenuItem("explode"),
         makeMenuItem("implode"),
+        makeMenuItem("implode-identical-rests"),
+        makeSeparator(),
+        makeMenuItem("mark-chorus-start"),
+        makeMenuItem("convert-to-slides"),
+        makeSeparator(),
         makeMenuItem("realize-chord-symbols"),
         makeMenu(TranslatableString("appshell/menu/tools", "&Voices"), voicesItems, "menu-voices"),
         makeMenu(TranslatableString("appshell/menu/tools", "&Measures"), measuresItems, "menu-tools-measures"),

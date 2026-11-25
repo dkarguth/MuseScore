@@ -156,6 +156,10 @@ target_sources(engraving PRIVATE
     editing/elementeditdata.h
     editing/mscoreview.cpp
     editing/mscoreview.h
+    editing/hymnaltools.cpp
+    editing/hymnaltools.h
+    editing/measurelayoutclipboard.cpp
+    editing/measurelayoutclipboard.h
     editing/splitjoinmeasure.cpp
     editing/splitjoinmeasure.h
     editing/textedit.cpp

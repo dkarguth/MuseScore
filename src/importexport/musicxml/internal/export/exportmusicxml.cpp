@@ -1892,6 +1892,8 @@ static String normalBarlineStyle(const BarLine* bl)
         return u"heavy";
     case BarLineType::DOUBLE_HEAVY:
         return u"heavy-heavy";
+    case BarLineType::BLANK:
+        return u"none";
     default:
         LOGD("bar subtype %d not supported", int(bst));
     }
@@ -2090,6 +2092,9 @@ void ExportMusicXml::barlineRight(const Measure* const m, const track_idx_t stra
                 break;
             case BarLineType::DOUBLE_HEAVY:
                 m_xml.tagRaw(tagName, "heavy-heavy");
+                break;
+            case BarLineType::BLANK:
+                m_xml.tagRaw(tagName, "none");
                 break;
             default:
                 LOGD("ExportMusicXml::bar(): bar subtype %d not supported", int(bst));

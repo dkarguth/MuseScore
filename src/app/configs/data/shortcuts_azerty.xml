@@ -760,6 +760,22 @@
     <seq>Num+/</seq>
     </SC>
   <SC>
+    <key>note-input-voice-1</key>
+    <seq>Ctrl+Shift+1</seq>
+    </SC>
+  <SC>
+    <key>note-input-voice-2</key>
+    <seq>Ctrl+Shift+2</seq>
+    </SC>
+  <SC>
+    <key>note-input-voice-3</key>
+    <seq>Ctrl+Shift+3</seq>
+    </SC>
+  <SC>
+    <key>note-input-voice-4</key>
+    <seq>Ctrl+Shift+4</seq>
+    </SC>
+  <SC>
     <key>voice-1</key>
     <seq>Ctrl+Alt+1</seq>
     </SC>

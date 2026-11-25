@@ -22,6 +22,8 @@
 #ifndef MU_ENGRAVING_LAYOUTCHORDS_DEV_H
 #define MU_ENGRAVING_LAYOUTCHORDS_DEV_H
 
+#include <optional>
+
 #include <vector>
 
 #include "layoutcontext.h"
@@ -98,6 +100,12 @@ public:
     static void computeUp(const Chord* item, ChordRest::LayoutData* ldata, const LayoutContext& ctx);
     static void computeUp(ChordRest* item, const LayoutContext& ctx);
     static int computeAutoStemDirection(const std::vector<int>& noteDistances);
+
+    //! Stem direction forced by Sid::stemDirectionByVoice (hymnal style), or nullopt when the style is off:
+    //! on a treble (non-bass-clef) staff voices 1/3 point up and voices 2/4 down;
+    //! on a bass-clef staff that applies only where several voices are present, otherwise stems point down.
+    static std::optional<bool> stemUpByVoiceStyle(const EngravingItem* item, track_idx_t track, const Fraction& tick,
+                                                  bool staffHasMultipleVoices);
     static bool isChordPosBelowBeam(const Chord* item, Beam* beam);
     static bool isChordPosBelowTrem(const Chord* item, TremoloTwoChord* trem);
 

@@ -87,6 +87,9 @@ public:
     void setCurrentVoice(voice_idx_t voiceIndex) override;
     void setCurrentTrack(track_idx_t trackIndex) override;
 
+    bool isBreakBeamsEnabled() const override;
+    void toggleBreakBeams() override;
+
     muse::RectF cursorRect() const override;
 
     muse::async::Notification noteAdded() const override;

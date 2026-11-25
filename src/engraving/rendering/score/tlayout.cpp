@@ -1012,6 +1012,7 @@ static double barLineWidth(const BarLine* item, const MStyle& style, double dotW
     case BarLineType::BROKEN:
     case BarLineType::NORMAL:
     case BarLineType::DOTTED:
+    case BarLineType::BLANK:
         w = style.styleMM(Sid::barWidth);
         break;
     case BarLineType::HEAVY:

@@ -65,6 +65,10 @@ public:
     bool isEven() const { return m_verse % 2; }
     void setSyllabic(LyricsSyllabic s) { m_syllabic = s; }
     LyricsSyllabic syllabic() const { return m_syllabic; }
+
+    // horizontal shift applied by lyrics word justification (layout state; reset by Lyrics layout)
+    double justifyShift() const { return m_justifyShift; }
+    void setJustifyShift(double v) { m_justifyShift = v; }
     void add(EngravingItem*) override;
     void remove(EngravingItem*) override;
     bool isEditAllowed(EditData&) const override;
@@ -114,6 +118,7 @@ private:
     int m_verse = 0;              // row index
     Fraction m_ticks;          // if > 0 then draw an underline to tick() + _ticks (melisma)
     LyricsSyllabic m_syllabic = LyricsSyllabic::SINGLE;
+    double m_justifyShift = 0.0;
     LyricsLine* m_separator = nullptr;
     bool m_needRemoveInvalidSegments = false;
     bool m_avoidBarlines = true;

@@ -75,6 +75,10 @@ public:
     virtual void setCurrentVoice(voice_idx_t voiceIndex) = 0;
     virtual void setCurrentTrack(track_idx_t trackIndex) = 0;
 
+    //! When enabled, notes entered in note input mode get no beams
+    virtual bool isBreakBeamsEnabled() const = 0;
+    virtual void toggleBreakBeams() = 0;
+
     virtual muse::RectF cursorRect() const = 0;
 
     virtual muse::async::Notification noteAdded() const = 0;

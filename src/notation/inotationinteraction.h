@@ -184,6 +184,7 @@ public:
     virtual void moveElementAnchors(QKeyEvent* event) = 0;
 
     virtual void splitSelectedMeasure() = 0;
+    virtual void splitSelectedMeasuresAt(const Fraction& offset, bool fromEnd, bool lineBreakBetween, bool excludeSecondFromCount) = 0;
     virtual void joinSelectedMeasures() = 0;
 
     virtual void addBoxes(BoxType boxType, int count, AddBoxesTarget target) = 0;
@@ -193,6 +194,7 @@ public:
     virtual void repeatSelection() = 0;
     virtual void copyLyrics() = 0;
     virtual void pasteSelection(const Fraction& scale = Fraction(1, 1)) = 0;
+    virtual void pasteSelectionWithMeasureLayout() = 0;
     virtual void swapSelection() = 0;
     virtual void deleteSelection() = 0;
     virtual void flipSelection() = 0;
@@ -255,6 +257,9 @@ public:
 
     virtual void explodeSelectedStaff() = 0;
     virtual void implodeSelectedStaff() = 0;
+    virtual void implodeIdenticalRests() = 0;
+    virtual void doubleStemSelection() = 0;
+    virtual void setChorusTagAtSelection() = 0;
 
     virtual void realizeSelectedChordSymbols(bool literal, Voicing voicing, HarmonyDurationType durationType) = 0;
     virtual void extendToNextNote() = 0;

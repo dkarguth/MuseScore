@@ -2848,6 +2848,13 @@ void TWrite::write(const StaffText* item, XmlWriter& xml, WriteContext& ctx)
 
     writeProperties(static_cast<const StaffTextBase*>(item), xml, ctx);
 
+    if (item->isChorusTag()) {
+        xml.tag("chorusTag", 1);
+    }
+    if (item->verseTag() > 0) {
+        xml.tag("verseTag", item->verseTag());
+    }
+
     if (const SoundFlag* flag = item->soundFlag()) {
         writeItem(flag, xml, ctx);
     }

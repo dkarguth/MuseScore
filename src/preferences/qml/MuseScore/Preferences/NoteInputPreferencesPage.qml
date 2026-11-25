@@ -161,6 +161,26 @@ PreferencesPage {
 
         SeparatorLine {}
 
+        LyricsEntrySection {
+            width: parent.width
+
+            shiftSpaceMovesBack: noteInputModel.lyricsShiftSpaceMovesBack
+            showTextStylePopup: noteInputModel.showTextStylePopupForLyrics
+
+            navigation.section: root.navigationSection
+            navigation.order: root.navigationOrderStart + 7
+
+            onShiftSpaceMovesBackChangeRequested: function(value) {
+                noteInputModel.lyricsShiftSpaceMovesBack = value
+            }
+
+            onShowTextStylePopupChangeRequested: function(value) {
+                noteInputModel.showTextStylePopupForLyrics = value
+            }
+        }
+
+        SeparatorLine {}
+
         FretboardDiagramsSection {
             width: parent.width
 

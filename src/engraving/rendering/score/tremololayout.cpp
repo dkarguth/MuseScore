@@ -171,7 +171,12 @@ void TremoloLayout::calcIsUp(TremoloTwoChord* item)
     bool isUp = item->up();
     bool hasVoices = item->chord1()->measure()->hasVoices(item->chord1()->staffIdx(), item->chord1()->tick(),
                                                           item->chord2()->tick() - item->chord1()->tick());
-    if (item->chord1()->stemDirection() == DirectionV::AUTO
+    const std::optional<bool> styleUp = ChordLayout::stemUpByVoiceStyle(item->chord1(), item->chord1()->track(),
+                                                                        item->chord1()->tick(), hasVoices);
+    if (styleUp && item->chord1()->stemDirection() == DirectionV::AUTO && item->chord2()->stemDirection() == DirectionV::AUTO
+        && item->chord1()->staffMove() == 0 && item->chord2()->staffMove() == 0) {
+        isUp = *styleUp;
+    } else if (item->chord1()->stemDirection() == DirectionV::AUTO
         && item->chord2()->stemDirection() == DirectionV::AUTO
         && item->chord1()->staffMove() == item->chord2()->staffMove()
         && !hasVoices) {

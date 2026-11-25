@@ -163,7 +163,7 @@ void NotationViewInputController::onNotationChanged()
         m_view->hideContextMenu();
 
         const TextBase* item = notation->interaction()->editedText();
-        if (AbstractElementPopupModel::hasTextStylePopup(item)) {
+        if (textStylePopupAllowed(item)) {
             static const std::set<ElementType> TYPES_NEEDING_STAFF {
                 ElementType::LYRICS,
                 ElementType::FINGERING,
@@ -197,7 +197,7 @@ void NotationViewInputController::onNotationChanged()
         }
 
         const TextBase* item = notation->interaction()->editedText();
-        if (AbstractElementPopupModel::hasTextStylePopup(item) && item->cursor()->hasSelection()) {
+        if (textStylePopupAllowed(item) && item->cursor()->hasSelection()) {
             m_view->showElementPopup(item->type());
         }
     }, Asyncable::Mode::SetReplace /* FIXME */);
@@ -1005,7 +1005,7 @@ void NotationViewInputController::updateTextCursorPosition()
 
         // Show text style popup
         const TextBase* item = viewInteraction()->editedText();
-        if (AbstractElementPopupModel::hasTextStylePopup(item)
+        if (textStylePopupAllowed(item)
             && (!item->isLyrics() || !item->empty())) {
             m_view->showElementPopup(item->type());
         }
@@ -1437,9 +1437,35 @@ bool NotationViewInputController::isAnchorEditingEvent(QKeyEvent* event) const
     return selectedItem && selectedItem->allowTimeAnchor() && anchorEditingKeyCombo;
 }
 
+bool NotationViewInputController::textStylePopupAllowed(const TextBase* item) const
+{
+    if (!AbstractElementPopupModel::hasTextStylePopup(item)) {
+        return false;
+    }
+    return !item->isLyrics() || configuration()->showTextStylePopupForLyrics();
+}
+
+//! With the "Shift+Space moves back" lyrics preference off, Shift+Space while editing lyrics
+//! acts like Space (next word) instead of going back to the previous syllable
+bool NotationViewInputController::isRemappedLyricsShiftSpace(const QKeyEvent* event) const
+{
+    if (event->key() != Qt::Key_Space || event->modifiers() != Qt::ShiftModifier) {
+        return false;
+    }
+    if (configuration()->lyricsShiftSpaceMovesBack() || !viewInteraction()->isTextEditingStarted()) {
+        return false;
+    }
+    const TextBase* item = viewInteraction()->editedText();
+    return item && item->isLyrics();
+}
+
 bool NotationViewInputController::shortcutOverrideEvent(QKeyEvent* event)
 {
     auto key = event->key();
+
+    if (isRemappedLyricsShiftSpace(event)) {
+        return true;
+    }
 
     const bool editTextKeysFound = key == Qt::Key_Return || key == Qt::Key_Enter;
     if (editTextKeysFound && startTextEditingAllowed()) {
@@ -1464,6 +1490,12 @@ bool NotationViewInputController::shortcutOverrideEvent(QKeyEvent* event)
 void NotationViewInputController::keyPressEvent(QKeyEvent* event)
 {
     auto key = event->key();
+
+    if (isRemappedLyricsShiftSpace(event)) {
+        dispatcher()->dispatch("next-word");
+        event->accept();
+        return;
+    }
 
     if (startTextEditingAllowed() && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
         dispatcher()->dispatch("edit-text");

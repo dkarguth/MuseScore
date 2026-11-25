@@ -641,6 +641,7 @@ void SingleLayout::layout(BarLine* item, const Context& ctx)
         case BarLineType::BROKEN:
         case BarLineType::NORMAL:
         case BarLineType::DOTTED:
+        case BarLineType::BLANK:
             w = ctx.style().styleMM(Sid::barWidth);
             break;
         case BarLineType::HEAVY:

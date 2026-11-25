@@ -452,7 +452,8 @@ public:
 
     void realtimeAdvance(bool allowTransposition);
 
-    bool appendMeasuresFromScore(Score* score, const Fraction& startTick, const Fraction& endTick);
+    //! joinPickupMeasure: merge a first appended measure that completes the last measure (pick-up after a repeat)
+    bool appendMeasuresFromScore(Score* score, const Fraction& startTick, const Fraction& endTick, bool joinPickupMeasure = true);
     bool appendScore(Score*, bool addPageBreak = false, bool addSectionBreak = true);
 
     const std::vector<Staff*>& staves() const { return m_staves; }
@@ -626,6 +627,8 @@ public:
 
     void changeSelectedElementsVoice(voice_idx_t);
     void changeSelectedElementsVoiceAssignment(VoiceAssignment);
+    void cmdDoubleStem();
+    void cmdImplodeIdenticalRests();
 
     const std::vector<Part*>& parts() const;
     size_t visiblePartCount() const;

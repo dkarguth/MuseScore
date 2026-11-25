@@ -54,6 +54,23 @@ private:
 
     void initMeasure();
 
+    //! Values shown in the dialog. In multi-measure mode, only the values the user
+    //! changed (compared to what was initially shown) are applied to each measure.
+    struct DialogValues {
+        mu::engraving::Fraction len;
+        bool irregular = false;
+        bool breakMMRest = false;
+        int repeatCount = 0;
+        double stretch = 1.0;
+        int numberMode = 0;
+        int numberOffset = 0;
+        std::vector<bool> visible;
+        std::vector<bool> stemless;
+    };
+    DialogValues currentValues();
+    void applyToMeasure(mu::engraving::Measure* measure, const DialogValues& values, const DialogValues* initialValues);
+    bool isMultiMeasure() const { return m_rangeMeasures.size() > 1; }
+
     void apply();
     mu::engraving::Fraction len() const;
     bool isIrregular() const;
@@ -67,6 +84,12 @@ private:
 
     mu::engraving::Measure* m_measure = nullptr;
     int m_measureIndex = -1;
+
+    std::vector<mu::engraving::Measure*> m_rangeMeasures;
+    mu::engraving::staff_idx_t m_rangeStaffStart = 0;
+    mu::engraving::staff_idx_t m_rangeStaffEnd = 0;
+    DialogValues m_initialValues;
+    bool m_lenEdited = false;
 
     std::shared_ptr<INotation> m_notation;
 };
