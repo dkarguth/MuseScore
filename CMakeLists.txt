@@ -24,6 +24,14 @@ else()
     cmake_minimum_required(VERSION 3.22...3.31) # Min. required by Qt 6.10
 endif()
 
+# Hymnal fork: faster edit-compile cycle. -Og compiles faster than -O2 and debugs
+# better; only applies to new build dirs (existing ones keep their cached flags).
+# GCC/Clang flags, so not on Windows (MSVC).
+if (NOT CMAKE_HOST_WIN32)
+    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-Og -g -DNDEBUG" CACHE STRING "C++ flags for RelWithDebInfo builds")
+    set(CMAKE_C_FLAGS_RELWITHDEBINFO "-Og -g -DNDEBUG" CACHE STRING "C flags for RelWithDebInfo builds")
+endif()
+
 project(MuseScore LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -70,8 +78,8 @@ include(${MUSE_FRAMEWORK_SRC_PATH}/cmake/MuseDeclareOptions.cmake)
 option(MUE_BUILD_APPSHELL_MODULE "Build appshell module" ON)
 option(MUE_BUILD_APPSHELL_QML "Build appshell QML" ${MUE_BUILD_APPSHELL_MODULE})
 
-option(MUE_BUILD_BRAILLE_MODULE "Build braille module" ON)
-option(MUE_BUILD_BRAILLE_QML "Build braille QML" ${MUE_BUILD_BRAILLE_MODULE})
+option(MUE_BUILD_BRAILLE_MODULE "Build braille module" OFF) # hymnal fork: off
+option(MUE_BUILD_BRAILLE_QML "Build braille QML" ON) # stub has QML; other modules import it
 option(MUE_BUILD_BRAILLE_TESTS "Build braille tests" ${MUE_BUILD_BRAILLE_MODULE})
 
 option(MUE_BUILD_CONVERTER_MODULE "Build converter module" ON)
@@ -83,24 +91,24 @@ option(MUE_BUILD_ENGRAVING_DEVTOOLS "Build engraving devtools" ON)
 option(MUE_BUILD_ENGRAVING_PLAYBACK "Build engraving playback" ON)
 
 # IMPORT EXPORT MODULES
-option(MUE_BUILD_IMPEXP_BB_MODULE "Build importexport bb module" ON)
-option(MUE_BUILD_IMPEXP_BWW_MODULE "Build importexport bww module" ON)
-option(MUE_BUILD_IMPEXP_CAPELLA_MODULE "Build importexport capella module" ON)
+option(MUE_BUILD_IMPEXP_BB_MODULE "Build importexport bb module" OFF) # hymnal fork: off
+option(MUE_BUILD_IMPEXP_BWW_MODULE "Build importexport bww module" OFF) # hymnal fork: off
+option(MUE_BUILD_IMPEXP_CAPELLA_MODULE "Build importexport capella module" OFF) # hymnal fork: off
 option(MUE_BUILD_IMPEXP_MIDI_MODULE "Build importexport midi module" ON)
 if (OS_IS_WIN) # requires xxd to be installed on Windows; turned ON on CI
     option(MUE_BUILD_IMPEXP_MNX_MODULE "Build importexport mnx module" OFF)
 else()
-    option(MUE_BUILD_IMPEXP_MNX_MODULE "Build importexport mnx module" ON)
+    option(MUE_BUILD_IMPEXP_MNX_MODULE "Build importexport mnx module" OFF) # hymnal fork: off
 endif()
 option(MUE_BUILD_IMPEXP_MUSEDATA_MODULE "Build importexport musedata module" ON)
 option(MUE_BUILD_IMPEXP_MUSICXML_MODULE "Build importexport musicxml module" ON)
-option(MUE_BUILD_IMPEXP_OVE_MODULE "Build importexport ove module" ON)
+option(MUE_BUILD_IMPEXP_OVE_MODULE "Build importexport ove module" OFF) # hymnal fork: off
 option(MUE_BUILD_IMPEXP_AUDIOEXPORT_MODULE "Build importexport audioexport module" ON)
 option(MUE_BUILD_IMPEXP_IMAGESEXPORT_MODULE "Build importexport imagesexport module" ON)
-option(MUE_BUILD_IMPEXP_GUITARPRO_MODULE "Build importexport guitarpro module" ON)
-option(MUE_BUILD_IMPEXP_MEI_MODULE "Build importexport mei module" ON)
-option(MUE_BUILD_IMPEXP_VIDEOEXPORT_MODULE "Build importexport videoexport module" ON)
-option(MUE_BUILD_IMPEXP_TABLEDIT_MODULE "Build importexport tabledit module" ON)
+option(MUE_BUILD_IMPEXP_GUITARPRO_MODULE "Build importexport guitarpro module" OFF) # hymnal fork: off
+option(MUE_BUILD_IMPEXP_MEI_MODULE "Build importexport mei module" OFF) # hymnal fork: off
+option(MUE_BUILD_IMPEXP_VIDEOEXPORT_MODULE "Build importexport videoexport module" OFF) # hymnal fork: off
+option(MUE_BUILD_IMPEXP_TABLEDIT_MODULE "Build importexport tabledit module" OFF) # hymnal fork: off
 option(MUE_BUILD_IMPEXP_LYRICS_MODULE "Build importexport lyrics module" ON)
 
 option(MUE_BUILD_IMPORTEXPORT_TESTS "Build importexport tests" ON)
@@ -111,8 +119,8 @@ option(MUE_BUILD_INSPECTOR_QML "Build inspector QML" ${MUE_BUILD_INSPECTOR_MODUL
 option(MUE_BUILD_INSTRUMENTSSCENE_MODULE "Build instruments scene module" ON) 
 option(MUE_BUILD_INSTRUMENTSSCENE_QML "Build instruments scene QML" ${MUE_BUILD_INSTRUMENTSSCENE_MODULE})
 
-option(MUE_BUILD_MUSESOUNDS_MODULE "Build MuseSounds module" ON)
-option(MUE_BUILD_MUSESOUNDS_QML "Build musesounds QML" ${MUE_BUILD_MUSESOUNDS_MODULE})
+option(MUE_BUILD_MUSESOUNDS_MODULE "Build MuseSounds module" OFF) # hymnal fork: off
+option(MUE_BUILD_MUSESOUNDS_QML "Build musesounds QML" ON) # stub has QML; other modules import it
 
 option(MUE_BUILD_NOTATION_MODULE "Build notation module" ON) 
 option(MUE_BUILD_NOTATION_TESTS "Build notation tests" ${MUE_BUILD_NOTATION_MODULE})
@@ -153,6 +161,8 @@ set(MUE_COMPILE_MACOS_PRECOMPILED_DEPS_PATH "" CACHE PATH "Path to precompiled d
 
 option(MUSE_GENERATE_COMPILE_COMMANDS "Generate compile commands" OFF)
 option(MUSE_COMPILE_USE_UNITY "Use unity build" ON)
+# Hymnal fork: modules compiled file by file, so editing one .cpp recompiles only that file
+set(MUSE_COMPILE_NO_UNITY_MODULES "engraving;notation;notationscene" CACHE STRING "Modules built without unity batching")
 option(MUSE_COMPILE_USE_COMPILER_CACHE "Try to use compiler cache: tries ccache, sccache, buildcache in that order. Use COMPILER_CACHE_PROGRAM to specify a specific compiler cache program." ON)
 option(MUSE_COMPILE_USE_SHARED_LIBS_IN_DEBUG "Build shared libs if possible in debug" OFF)
 

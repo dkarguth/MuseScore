@@ -38,7 +38,7 @@ set(MUSE_MODULE_AUDIO_WORKMODE 1 CACHE STRING "Audio subsystem work mode")
 declare_muse_module_opt(AUDIOPLUGINS ON)
 
 declare_muse_module_opt(AUTOBOT ON)
-declare_muse_module_opt(CLOUD ON)
+declare_muse_module_opt(CLOUD OFF) # hymnal fork: off
 option(MUSE_MODULE_CLOUD_MUSESCORECOM "Enable MuseScore.com account" ON)
 
 declare_muse_module_opt(DIAGNOSTICS ON)
@@ -59,14 +59,14 @@ option(MUSE_MODULE_GLOBAL_LOGGER_DEBUGLEVEL "Enable logging debug level" ON)
 option(MUSE_MODULE_GLOBAL_MULTI_IOC "Enable multi ioc (multi windows)" OFF)
 
 declare_muse_module_opt(LANGUAGES ON)
-declare_muse_module_opt(LEARN ON)
+declare_muse_module_opt(LEARN OFF) # hymnal fork: off
 declare_muse_module_opt(MEDIA ON)
 declare_muse_module_opt(MIDI ON)
 declare_muse_module_opt(MIDIREMOTE ON)
 declare_muse_module_opt(MPE ON)
 declare_muse_module_opt(MULTIWINDOWS ON)
 
-declare_muse_module_opt(MUSESAMPLER ON)
+declare_muse_module_opt(MUSESAMPLER OFF) # hymnal fork: off
 option(MUSE_MODULE_MUSESAMPLER_LOAD_IN_DEBUG "Load MuseSampler module in debug builds" OFF)
 
 declare_muse_module_opt(NETWORK ON)
@@ -74,7 +74,7 @@ option(MUSE_MODULE_NETWORK_WEBSOCKET "Enable websocket support" OFF)
 
 declare_muse_module_opt(SHORTCUTS ON)
 
-declare_muse_module_opt(TOURS ON)
+declare_muse_module_opt(TOURS OFF) # hymnal fork: off
 
 declare_muse_module_opt(UI ON)
 option(MUSE_MODULE_UI_DISABLE_MODALITY "Disable dialogs modality for testing purpose" OFF)
@@ -82,7 +82,7 @@ option(MUSE_MODULE_UI_SYSTEMDRAG_SUPPORTED "System drag supported" ON)
 option(MUSE_MODULE_UI_SYNCINTERACTIVE_SUPPORTED "Sync interactive supported" ON)
 option(MUSE_MODULE_UI_NAVIGATION_EXCLUDEPROJECT "Exclude the main project view from navigation" ON)
 
-declare_muse_module_opt(UPDATE ON)
+declare_muse_module_opt(UPDATE OFF) # hymnal fork: off
 
 set(VST3_SDK_VERSION "3.7")
 declare_muse_module_opt(VST OFF)
@@ -101,7 +101,7 @@ option(MUSE_COMPILE_STRING_DEBUG_HACK "Enable string debug hack (only clang)" ON
 option(MUSE_MULTICONTEXT_WIP "Enable transition code to support multi-context" OFF)
 
 # === Tests ===
-option(MUSE_ENABLE_UNIT_TESTS "Build framework unit tests" ON)
+option(MUSE_ENABLE_UNIT_TESTS "Build unit tests" OFF) # hymnal fork: use a separate test build dir
 option(MUSE_ENABLE_UNIT_TESTS_CODE_COVERAGE "Enable code coverage for unit tests" OFF)
 
 # === Tools ===

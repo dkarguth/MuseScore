@@ -109,7 +109,7 @@ function(muse_create_module target_name)
     endif()
 
     # Unity build
-    if (arg_NO_UNITY)
+    if (arg_NO_UNITY OR (target_name IN_LIST MUSE_COMPILE_NO_UNITY_MODULES))
         set_target_properties(${target_name} PROPERTIES UNITY_BUILD OFF)
     elseif(MUSE_COMPILE_USE_UNITY)
         set_target_properties(${target_name} PROPERTIES UNITY_BUILD ON)
