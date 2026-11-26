@@ -115,7 +115,8 @@ TimelineView::TimelineView(QQuickItem* parent)
 
 void TimelineView::doDraw()
 {
-    if (isVisible()) {
+    //! NOTE Nothing to draw into while the view has no size (e.g. its panel isn't laid out yet)
+    if (isVisible() && width() >= 1 && height() >= 1) {
         m_dpr =  window() ? window()->devicePixelRatio() : 1.0;
 
         m_image = QImage(width() * m_dpr, height() * m_dpr, QImage::Format_ARGB32_Premultiplied);

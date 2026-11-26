@@ -213,15 +213,35 @@ QDockWidget* WidgetsMainWindow::addPanel(const QString& name, const QString& tit
     dock->setObjectName(name);
     dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
 
-    QVariantMap props;
-    props["panelName"] = name;
-    if (QQuickItem* root = m_notationHost->rootObject()) {
-        props["notationView"] = root->property("paintView");
-    }
+    //! NOTE The QML content is created the first time the dock becomes visible (like the QML shell does),
+    //! and it is made invisible whenever the dock is hidden or is a background tab:
+    //! some panels (e.g. Timeline) redraw on a timer for as long as they are visible
+    auto* placeholder = new QWidget(dock);
+    placeholder->setMinimumSize(200, 100);
+    dock->setWidget(placeholder);
 
-    QQuickWidget* content = createQuickWidget("WidgetShellPanelHost", props, dock);
-    content->setMinimumSize(200, 100);
-    dock->setWidget(content);
+    connect(dock, &QDockWidget::visibilityChanged, this, [this, dock, name](bool visible) {
+        auto* content = qobject_cast<QQuickWidget*>(dock->widget());
+
+        if (visible && !content) {
+            QVariantMap props;
+            props["panelName"] = name;
+            if (QQuickItem* root = m_notationHost->rootObject()) {
+                props["notationView"] = root->property("paintView");
+            }
+
+            content = createQuickWidget("WidgetShellPanelHost", props, dock);
+            content->setMinimumSize(200, 100);
+
+            QWidget* old = dock->widget();
+            dock->setWidget(content);
+            delete old;
+        }
+
+        if (content && content->rootObject()) {
+            content->rootObject()->setVisible(visible);
+        }
+    });
 
     addDockWidget(area, dock);
     dock->setVisible(openByDefault);
