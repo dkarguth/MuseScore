@@ -22,7 +22,6 @@
 #ifndef MUSE_DOCK_IDOCKWINDOW_H
 #define MUSE_DOCK_IDOCKWINDOW_H
 
-#include <QQuickItem>
 #include <QString>
 
 #include "async/channel.h"
@@ -30,7 +29,6 @@
 class QPoint;
 
 namespace muse::dock {
-class DockPageView;
 class IDockWindow
 {
 public:
@@ -44,9 +42,6 @@ public:
 
     virtual bool isDockFloating(const QString& dockName) const = 0;
     virtual void toggleDockFloating(const QString& dockName) = 0;
-
-    virtual DockPageView* currentPage() const = 0;
-    virtual QQuickItem& asItem() const = 0;
 
     virtual void restoreDefaultLayout() = 0;
 };

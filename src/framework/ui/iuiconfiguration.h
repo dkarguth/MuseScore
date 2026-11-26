@@ -25,6 +25,8 @@
 #include <optional>
 
 #include <QColor>
+#include <QPalette>
+#include <QVariantMap>
 
 #include "modularity/imoduleinterface.h"
 
@@ -66,6 +68,14 @@ public:
     virtual bool isFollowSystemThemeAvailable() const = 0;
     virtual ValNt<bool> isFollowSystemTheme() const = 0;
     virtual void setFollowSystemTheme(bool follow) = 0;
+
+    //! Classic (Qt Widgets) shell: per-color overrides of the platform palette.
+    //! Keys are QPalette::ColorRole names ("Window", "Button", ...), values are colors.
+    //! A role that isn't in the map follows the system palette.
+    virtual QVariantMap classicPaletteOverrides() const = 0;
+    virtual void setClassicPaletteOverrides(const QVariantMap& overrides) = 0;
+    //! The platform palette without overrides
+    virtual QPalette systemPalette() const = 0;
 
     virtual std::string fontFamily() const = 0;
     virtual void setFontFamily(const std::string& family) = 0;

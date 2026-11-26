@@ -101,6 +101,7 @@ qt_add_qml_module(muse_uicomponents_qml
         ExpandableBlank.qml
         ExpandableBlankSection.qml
         FilePicker.qml
+        ClassicBevel.qml
         FlatButton.qml
         FlatButtonMenuIndicatorTriangle.qml
         FlatRadioButton.qml

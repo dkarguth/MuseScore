@@ -48,6 +48,10 @@ public:
 
     MOCK_METHOD(bool, isFollowSystemThemeAvailable, (), (const, override));
     MOCK_METHOD(ValNt<bool>, isFollowSystemTheme, (), (const, override));
+
+    MOCK_METHOD(QVariantMap, classicPaletteOverrides, (), (const, override));
+    MOCK_METHOD(void, setClassicPaletteOverrides, (const QVariantMap&), (override));
+    MOCK_METHOD(QPalette, systemPalette, (), (const, override));
     MOCK_METHOD(void, setFollowSystemTheme, (bool), (override));
 
     MOCK_METHOD(std::string, fontFamily, (), (const, override));

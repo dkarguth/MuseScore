@@ -22,6 +22,7 @@
 #include "appmenumodel.h"
 
 #include "types/translatablestring.h"
+#include "ui/classicshell.h"
 
 #include "muse_framework_config.h"
 
@@ -433,6 +434,10 @@ MenuItem* AppMenuModel::makeToolsMenu()
         makeMenuItem("copy-lyrics-to-clipboard"),
         makeMenuItem("del-empty-measures"),
     };
+
+    if (muse::ui::isClassicShell()) {
+        toolsItems << makeSeparator() << makeMenuItem("classic-customize-colors");
+    }
 
     return makeMenu(TranslatableString("appshell/menu/tools", "&Tools"), toolsItems, "menu-tools");
 }

@@ -378,6 +378,19 @@ QColor NotationConfiguration::backgroundColor() const
     }
 }
 
+QColor NotationConfiguration::defaultBackgroundColor() const
+{
+    const auto& code = uiConfiguration()->currentTheme().codeKey;
+    if (code == LIGHT_THEME_CODE) {
+        return settings()->defaultValue(LIGHT_SCORE_BACKGROUND_COLOR).toQColor();
+    } else if (code == DARK_THEME_CODE) {
+        return settings()->defaultValue(DARK_SCORE_BACKGROUND_COLOR).toQColor();
+    } else if (code == HIGH_CONTRAST_BLACK_THEME_CODE) {
+        return settings()->defaultValue(HC_BLACK_SCORE_BACKGROUND_COLOR).toQColor();
+    }
+    return settings()->defaultValue(HC_WHITE_SCORE_BACKGROUND_COLOR).toQColor();
+}
+
 void NotationConfiguration::setBackgroundColor(const QColor& color)
 {
     if (uiConfiguration()->currentTheme().codeKey == LIGHT_THEME_CODE) {

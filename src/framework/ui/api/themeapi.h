@@ -52,6 +52,11 @@ class ThemeApi : public api::ApiObject, public async::Asyncable
      */
     Q_PROPERTY(bool isDark READ isDark NOTIFY themeChanged)
 
+    //! Classic (Qt Widgets shell) look: controls get 3D bevels in the platform palette's shadow colors
+    Q_PROPERTY(bool classicStyle READ classicStyle CONSTANT)
+    Q_PROPERTY(QColor bevelLightColor READ bevelLightColor NOTIFY themeChanged)
+    Q_PROPERTY(QColor bevelDarkColor READ bevelDarkColor NOTIFY themeChanged)
+
     /** APIDOC
      * @readonly
      * @q_property {Color}
@@ -274,6 +279,10 @@ public:
     void update();
 
     bool isDark() const;
+
+    bool classicStyle() const;
+    QColor bevelLightColor() const;
+    QColor bevelDarkColor() const;
 
     QColor backgroundPrimaryColor() const;
     QColor backgroundSecondaryColor() const;

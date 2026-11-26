@@ -29,6 +29,7 @@ target_sources(muse_ui PRIVATE
     iuiconfiguration.h
     uierrors.h
     uitypes.h
+    classicshell.h
     uiaction.h
     imainwindow.h
     iuiactionsregister.h

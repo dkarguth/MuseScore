@@ -33,6 +33,7 @@ public:
     MOCK_METHOD(QColor, notationColor, (), (const, override));
 
     MOCK_METHOD(QColor, backgroundColor, (), (const, override));
+    MOCK_METHOD(QColor, defaultBackgroundColor, (), (const, override));
     MOCK_METHOD(void, setBackgroundColor, (const QColor& color), (override));
 
     MOCK_METHOD(muse::io::path_t, backgroundWallpaperPath, (), (const, override));

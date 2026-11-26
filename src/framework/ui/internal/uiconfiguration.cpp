@@ -20,6 +20,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "uiconfiguration.h"
+
+#include <QApplication>
+#include <QPalette>
+#include <QMetaEnum>
+
+#include "ui/classicshell.h"
 #include "global/configreader.h"
 
 #include "async/async.h"
@@ -53,6 +59,7 @@ static const Settings::Key UI_THEMES_KEY("ui", "ui/application/themes");
 static const Settings::Key UI_CURRENT_THEME_CODE_KEY("ui", "ui/application/currentThemeCode");
 static const Settings::Key UI_CUSTOM_COLORS_KEY("ui", "ui/application/customColors");
 static const Settings::Key UI_FOLLOW_SYSTEM_THEME_KEY("ui", "ui/application/followSystemTheme");
+static const Settings::Key UI_CLASSIC_PALETTE_KEY("ui", "ui/classic/paletteOverrides");
 static const Settings::Key UI_FONT_FAMILY_KEY("ui", "ui/theme/fontFamily");
 static const Settings::Key UI_FONT_SIZE_KEY("ui", "ui/theme/fontSize");
 static const Settings::Key UI_ICONS_FONT_FAMILY_KEY("ui", "ui/theme/iconsFontFamily");
@@ -100,6 +107,16 @@ void UiConfiguration::init()
     settings()->setDefaultValue(UI_MUSICAL_TEXT_FONT_FAMILY_KEY, Val("Leland Text"));
     settings()->setDefaultValue(UI_MUSICAL_TEXT_FONT_SIZE_KEY, Val(defaultFontSize()));
     settings()->setDefaultValue(UI_THEMES_KEY, Val(""));
+    settings()->setDefaultValue(UI_CLASSIC_PALETTE_KEY, Val(""));
+
+    if (isClassicShell()) {
+        applyClassicPalette();
+
+        settings()->valueChanged(UI_CLASSIC_PALETTE_KEY).onReceive(this, [this](const Val&) {
+            applyClassicPalette();
+            notifyAboutCurrentThemeChanged();
+        });
+    }
 
     settings()->valueChanged(UI_THEMES_KEY).onReceive(this, [this](const Val&) {
         updateThemes();
@@ -462,7 +479,171 @@ void UiConfiguration::resetThemes()
 
 const ThemeInfo& UiConfiguration::currentTheme() const
 {
+    if (isClassicShell()) {
+        if (!m_systemPaletteTheme) {
+            m_systemPaletteTheme = makeSystemPaletteTheme();
+        }
+        return *m_systemPaletteTheme;
+    }
+
     return m_themes[m_currentThemeIndex];
+}
+
+QVariantMap UiConfiguration::classicPaletteOverrides() const
+{
+    const QByteArray json = QByteArray::fromStdString(settings()->value(UI_CLASSIC_PALETTE_KEY).toString());
+    if (json.isEmpty()) {
+        return {};
+    }
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        LOGE() << "Couldn't read classic palette overrides: " << err.errorString();
+        return {};
+    }
+
+    return doc.object().toVariantMap();
+}
+
+void UiConfiguration::setClassicPaletteOverrides(const QVariantMap& overrides)
+{
+    const QJsonDocument doc(QJsonObject::fromVariantMap(overrides));
+    settings()->setSharedValue(UI_CLASSIC_PALETTE_KEY, Val(doc.toJson(QJsonDocument::Compact).toStdString()));
+}
+
+QPalette UiConfiguration::systemPalette() const
+{
+    return m_systemPalette ? *m_systemPalette : QApplication::palette();
+}
+
+//! Applies the user's color overrides on top of the platform palette.
+//! Native widgets use the resulting application palette directly,
+//! and the QML views get it through makeSystemPaletteTheme()
+void UiConfiguration::applyClassicPalette()
+{
+    if (!m_systemPalette) {
+        m_systemPalette = QApplication::palette();
+    }
+
+    QPalette pal = *m_systemPalette;
+    const QVariantMap overrides = classicPaletteOverrides();
+    const QMetaEnum roles = QMetaEnum::fromType<QPalette::ColorRole>();
+
+    auto isOverridden = [&overrides](QPalette::ColorRole role) {
+        return overrides.contains(QString::fromLatin1(QMetaEnum::fromType<QPalette::ColorRole>().valueToKey(role)));
+    };
+
+    auto setColor = [&pal](QPalette::ColorRole role, const QColor& color) {
+        pal.setColor(QPalette::Active, role, color);
+        pal.setColor(QPalette::Inactive, role, color);
+    };
+
+    for (auto it = overrides.cbegin(); it != overrides.cend(); ++it) {
+        bool ok = false;
+        const int role = roles.keyToValue(it.key().toLatin1().constData(), &ok);
+        const QColor color(it.value().toString());
+        if (!ok || !color.isValid()) {
+            LOGW() << "Ignoring invalid palette override: " << it.key() << " = " << it.value().toString();
+            continue;
+        }
+
+        setColor(static_cast<QPalette::ColorRole>(role), color);
+
+        //! Disabled backgrounds look the same as enabled ones in classic UIs
+        switch (role) {
+        case QPalette::Window:
+        case QPalette::Base:
+        case QPalette::Button:
+            pal.setColor(QPalette::Disabled, static_cast<QPalette::ColorRole>(role), color);
+            break;
+        default:
+            break;
+        }
+    }
+
+    //! The 3D edges follow a custom button face, unless they are customized themselves
+    if (isOverridden(QPalette::Button)) {
+        const QColor button = pal.color(QPalette::Active, QPalette::Button);
+        if (!isOverridden(QPalette::Light)) {
+            setColor(QPalette::Light, button.lighter(150));
+        }
+        if (!isOverridden(QPalette::Midlight)) {
+            setColor(QPalette::Midlight, button.lighter(125));
+        }
+        if (!isOverridden(QPalette::Dark)) {
+            setColor(QPalette::Dark, button.darker(200));
+        }
+        if (!isOverridden(QPalette::Mid)) {
+            setColor(QPalette::Mid, button.darker(150));
+        }
+    }
+
+    //! Disabled text: halfway between the text and its background
+    auto mix = [](const QColor& a, const QColor& b) {
+        return QColor((a.red() + b.red()) / 2, (a.green() + b.green()) / 2, (a.blue() + b.blue()) / 2);
+    };
+    const std::pair<QPalette::ColorRole, QPalette::ColorRole> textOnBackground[] = {
+        { QPalette::WindowText, QPalette::Window },
+        { QPalette::Text, QPalette::Base },
+        { QPalette::ButtonText, QPalette::Button },
+    };
+    for (const auto& [text, background] : textOnBackground) {
+        if (isOverridden(text) || isOverridden(background)) {
+            pal.setColor(QPalette::Disabled, text, mix(pal.color(QPalette::Active, text), pal.color(QPalette::Active, background)));
+        }
+    }
+
+    QApplication::setPalette(pal);
+    m_systemPaletteTheme.reset();
+}
+
+bool UiConfiguration::isSystemPaletteDark() const
+{
+    const QPalette pal = QApplication::palette();
+    return pal.color(QPalette::Window).lightness() < pal.color(QPalette::WindowText).lightness();
+}
+
+//! In the classic (Qt Widgets) shell, the QML views take their colors from the
+//! platform palette (qt6ct / Windows), so they match the native menus, toolbars and docks.
+//! Values that have no palette equivalent come from the standard light/dark theme.
+ThemeInfo UiConfiguration::makeSystemPaletteTheme() const
+{
+    const ThemeCode baseCode = isSystemPaletteDark() ? DARK_THEME_CODE : LIGHT_THEME_CODE;
+
+    ThemeInfo theme = makeStandardTheme(baseCode);
+    for (const ThemeInfo& t : m_themes) {
+        if (t.codeKey == baseCode) {
+            theme = t;
+            break;
+        }
+    }
+
+    const QPalette pal = QApplication::palette();
+    auto color = [&pal](QPalette::ColorRole role, QPalette::ColorGroup group = QPalette::Active) {
+        return QVariant::fromValue(pal.color(group, role));
+    };
+
+    theme.values[BACKGROUND_PRIMARY_COLOR] = color(QPalette::Window);
+    theme.values[BACKGROUND_SECONDARY_COLOR] = color(QPalette::Window);
+    theme.values[BACKGROUND_TERTIARY_COLOR] = color(QPalette::Button);
+    theme.values[BACKGROUND_QUARTERNARY_COLOR] = color(QPalette::Midlight);
+    theme.values[POPUP_BACKGROUND_COLOR] = color(QPalette::Window);
+    theme.values[PROJECT_TAB_COLOR] = color(QPalette::Window);
+    theme.values[TEXT_FIELD_COLOR] = color(QPalette::Base);
+    theme.values[ACCENT_COLOR] = color(QPalette::Highlight);
+    theme.values[STROKE_COLOR] = color(QPalette::Mid);
+    theme.values[STROKE_SECONDARY_COLOR] = color(QPalette::Dark);
+    theme.values[BUTTON_COLOR] = color(QPalette::Button);
+    theme.values[FONT_PRIMARY_COLOR] = color(QPalette::WindowText);
+    theme.values[FONT_SECONDARY_COLOR] = color(QPalette::WindowText, QPalette::Disabled);
+    theme.values[LINK_COLOR] = color(QPalette::Link);
+    theme.values[FOCUS_COLOR] = color(QPalette::Highlight);
+
+    //! Solid, opaque buttons like native ones
+    theme.values[BUTTON_OPACITY_NORMAL] = 1.0;
+
+    return theme;
 }
 
 ThemeCode UiConfiguration::currentThemeCodeKey() const
@@ -473,6 +654,10 @@ ThemeCode UiConfiguration::currentThemeCodeKey() const
 
 bool UiConfiguration::isDarkMode() const
 {
+    if (isClassicShell()) {
+        return isSystemPaletteDark();
+    }
+
     return isDarkTheme(currentThemeCodeKey());
 }
 

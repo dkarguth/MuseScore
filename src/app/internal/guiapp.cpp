@@ -19,6 +19,7 @@
 
 #ifdef MUE_ENABLE_SPLASHSCREEN
 #include "appshell/widgets/splashscreen/splashscreen.h"
+#include "appshell/qml/MuseScore/AppShell/WidgetShell/widgetshell.h"
 #else
 namespace mu::appshell {
 class SplashScreen
@@ -369,6 +370,26 @@ muse::modularity::ContextPtr GuiApp::setupNewContext()
 
     QQmlApplicationEngine* engine = muse::modularity::globalIoc()->resolve<muse::ui::IUiEngine>("app")->qmlAppEngine();
 
+    if (mu::appshell::isWidgetsShellEnabled()) {
+        LOGI() << "Using the classic (Qt Widgets) main window";
+
+        m_widgetsWindow = mu::appshell::createWidgetsMainWindow(ctx, engine);
+
+        startupScenario()->runOnSplashScreen();
+
+        if (m_splashScreen) {
+            m_splashScreen->close();
+            delete m_splashScreen;
+            m_splashScreen = nullptr;
+        }
+
+        m_widgetsWindow->show();
+
+        startupScenario()->runAfterSplashScreen();
+
+        return ctx;
+    }
+
     QString path = QString(":/qt/qml/MuseScore/AppShell/platform/%1/Main.qml").arg(platform);
     QQmlComponent component = QQmlComponent(engine, path);
     if (!component.isReady()) {
@@ -428,6 +449,13 @@ void GuiApp::finish()
 
         if (m_window) {
             m_window->setVisible(false);
+        }
+
+        if (m_widgetsWindow) {
+            m_widgetsWindow->setVisible(false);
+            //! NOTE Destroy the embedded QML views before the engine quits
+            delete m_widgetsWindow;
+            m_widgetsWindow = nullptr;
         }
 
         // Engine quit

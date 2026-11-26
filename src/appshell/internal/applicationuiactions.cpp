@@ -223,6 +223,13 @@ const UiActionList ApplicationUiActions::m_actions = {
              Checkable::Yes
              ),
 
+    UiAction("classic-customize-colors",
+             mu::context::UiCtxAny,
+             mu::context::CTX_ANY,
+             TranslatableString("action", "Customize &colors…"),
+             TranslatableString("action", "Customize the colors of the classic user interface")
+             ),
+
     UiAction("preference-dialog",
              mu::context::UiCtxAny,
              mu::context::CTX_ANY,

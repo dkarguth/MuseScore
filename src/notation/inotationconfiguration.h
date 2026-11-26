@@ -43,6 +43,8 @@ public:
     virtual QColor notationColor() const = 0;
 
     virtual QColor backgroundColor() const = 0;
+    //! Default background color for the current UI theme
+    virtual QColor defaultBackgroundColor() const = 0;
     virtual void setBackgroundColor(const QColor& color) = 0;
 
     virtual muse::io::path_t backgroundWallpaperPath() const = 0;

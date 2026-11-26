@@ -33,6 +33,11 @@ QColor NotationConfigurationStub::backgroundColor() const
     return QColor();
 }
 
+QColor NotationConfigurationStub::defaultBackgroundColor() const
+{
+    return QColor();
+}
+
 void NotationConfigurationStub::setBackgroundColor(const QColor&)
 {
 }

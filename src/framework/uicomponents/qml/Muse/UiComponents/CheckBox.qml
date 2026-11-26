@@ -82,11 +82,17 @@ FocusScope {
 
             opacity: ui.theme.buttonOpacityNormal
 
-            border.width: ui.theme.borderWidth
+            border.width: ui.theme.classicStyle ? 0 : ui.theme.borderWidth
             border.color: ui.theme.strokeColor
-            color: ui.theme.buttonColor
+            color: ui.theme.classicStyle ? ui.theme.textFieldColor : ui.theme.buttonColor
 
-            radius: 2
+            radius: ui.theme.classicStyle ? 0 : 2
+
+            ClassicBevel {
+                anchors.fill: parent
+                visible: ui.theme.classicStyle
+                sunken: true
+            }
 
             NavigationFocusBorder { navigationCtrl: navCtrl }
 

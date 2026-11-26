@@ -91,8 +91,8 @@ public:
     bool isDockFloating(const QString& dockName) const override;
     void toggleDockFloating(const QString& dockName) override;
 
-    DockPageView* currentPage() const override;
-    QQuickItem& asItem() const override;
+    DockPageView* currentPage() const;
+    QQuickItem& asItem() const;
 
     void restoreDefaultLayout() override;
 

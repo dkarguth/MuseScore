@@ -29,6 +29,7 @@
 #include "qml/Muse/Dock/dockpageview.h"
 #include "qml/Muse/Dock/dockpanelview.h"
 #include "qml/Muse/Dock/docktoolbarview.h"
+#include "qml/Muse/Dock/dockwindow.h"
 
 #include "globaltypes.h"
 
@@ -400,9 +401,10 @@ QRect DropController::resolveHighlightingRect(const DockBase* draggedDock, const
     return QRect();
 }
 
-IDockWindow* DropController::dockWindow() const
+DockWindow* DropController::dockWindow() const
 {
-    return dockWindowProvider()->window();
+    //! NOTE Drag & drop of docks only exists in the QML dock window
+    return dynamic_cast<DockWindow*>(dockWindowProvider()->window());
 }
 
 DockPageView* DropController::currentPage() const

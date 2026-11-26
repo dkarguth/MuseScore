@@ -179,12 +179,22 @@ FocusScope {
         Rectangle {
             id: background
 
-            color: root.normalColor
+            color: (ui.theme.classicStyle && root.transparent && bevel.visible) ? ui.theme.buttonColor : root.normalColor
             opacity: ui.theme.buttonOpacityNormal
 
-            radius: root.backgroundRadius
-            border.width: ui.theme.borderWidth
+            radius: ui.theme.classicStyle ? 0 : root.backgroundRadius
+            border.width: ui.theme.classicStyle ? 0 : ui.theme.borderWidth
             border.color: ui.theme.strokeColor
+
+            //! Classic look: raised edges, sunken when pressed or checked;
+            //! transparent (toolbar) buttons only show their edges on hover, like classic toolbars
+            ClassicBevel {
+                id: bevel
+                anchors.fill: parent
+                visible: ui.theme.classicStyle
+                         && (!root.transparent || mouseArea.containsMouse || mouseArea.pressed || root.accentButton)
+                sunken: mouseArea.pressed || root.accentButton
+            }
 
             NavigationFocusBorder {
                 navigationCtrl: navCtrl

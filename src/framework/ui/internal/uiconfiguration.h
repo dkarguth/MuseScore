@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "iuiconfiguration.h"
 
 #include "iglobalconfiguration.h"
@@ -70,6 +72,10 @@ public:
 
     bool isFollowSystemThemeAvailable() const override;
     ValNt<bool> isFollowSystemTheme() const override;
+
+    QVariantMap classicPaletteOverrides() const override;
+    void setClassicPaletteOverrides(const QVariantMap& overrides) override;
+    QPalette systemPalette() const override;
     void setFollowSystemTheme(bool follow) override;
 
     std::string fontFamily() const override;
@@ -151,6 +157,9 @@ private:
 
     ThemeCode currentThemeCodeKey() const;
     ThemeInfo makeStandardTheme(const ThemeCode& codeKey) const;
+    ThemeInfo makeSystemPaletteTheme() const;
+    bool isSystemPaletteDark() const;
+    void applyClassicPalette();
 
     ThemeList readThemes() const;
     void writeThemes(const ThemeList& themes);
@@ -170,6 +179,8 @@ private:
 
     ThemeList m_themes;
     size_t m_currentThemeIndex = 0;
+    mutable std::optional<ThemeInfo> m_systemPaletteTheme;
+    std::optional<QPalette> m_systemPalette;
     std::optional<double> m_customDPI;
 
     QStringList m_nonTextFonts;

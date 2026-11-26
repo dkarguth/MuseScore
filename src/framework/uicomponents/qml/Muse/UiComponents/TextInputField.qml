@@ -137,8 +137,14 @@ FocusScope {
 
         color: ui.theme.textFieldColor
         border.color: ui.theme.strokeColor
-        border.width: Math.max(ui.theme.borderWidth, 1)
-        radius: 3
+        border.width: ui.theme.classicStyle ? 0 : Math.max(ui.theme.borderWidth, 1)
+        radius: ui.theme.classicStyle ? 0 : 3
+
+        ClassicBevel {
+            anchors.fill: parent
+            visible: ui.theme.classicStyle
+            sunken: true
+        }
     }
 
     RowLayout {

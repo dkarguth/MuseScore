@@ -33,6 +33,7 @@ public:
     QColor notationColor() const override;
 
     QColor backgroundColor() const override;
+    QColor defaultBackgroundColor() const override;
     void setBackgroundColor(const QColor& color)  override;
 
     muse::io::path_t backgroundWallpaperPath() const override;

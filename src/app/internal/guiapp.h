@@ -14,6 +14,8 @@
 #include "multiwindows/imultiwindowsprovider.h"
 #include "appshell/iappshellconfiguration.h"
 #include "appshell/internal/istartupscenario.h"
+
+class QWidget;
 #include "importexport/guitarpro/iguitarproconfiguration.h"
 
 class QQuickWindow;
@@ -61,6 +63,7 @@ private:
 
     std::vector<Context> m_contexts;
     QQuickWindow* m_window = nullptr;
+    QWidget* m_widgetsWindow = nullptr;
 };
 }
 

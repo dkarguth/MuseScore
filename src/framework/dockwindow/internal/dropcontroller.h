@@ -35,6 +35,7 @@ class DockPanelView;
 class DockingHolderView;
 class DockToolBarView;
 class DockPageView;
+class DockWindow;
 class DropController : public KDDockWidgets::DropIndicatorOverlayInterface, public Contextable
 {
     ContextInject<IDockWindowProvider> dockWindowProvider = { this };
@@ -60,7 +61,7 @@ private:
     Location resolveDropLocation(const DockBase* hoveredDock, const QPoint& localPos) const;
     QRect resolveHighlightingRect(const DockBase* draggedDock, const DropDestination& destination) const;
 
-    IDockWindow* dockWindow() const;
+    DockWindow* dockWindow() const;
     DockPageView* currentPage() const;
     DockBase* draggedDock() const;
 

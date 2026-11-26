@@ -48,6 +48,16 @@ qt_add_qml_module(appshell_qml
         PublishPage/publishtoolbarmodel.h
         welcomedialogmodel.cpp
         welcomedialogmodel.h
+        WidgetShell/classiccolorsdialog.cpp
+        WidgetShell/classiccolorsdialog.h
+        WidgetShell/glyphiconengine.cpp
+        WidgetShell/glyphiconengine.h
+        WidgetShell/menumodelbinding.cpp
+        WidgetShell/menumodelbinding.h
+        WidgetShell/widgetshell.cpp
+        WidgetShell/widgetshell.h
+        WidgetShell/widgetsmainwindow.cpp
+        WidgetShell/widgetsmainwindow.h
     QML_FILES
         AboutDialog.qml
         AboutMusicXMLDialog.qml
@@ -81,6 +91,9 @@ qt_add_qml_module(appshell_qml
         PublishPage/PublishPage.qml
         PublishPage/PublishToolBar.qml
         WelcomeDialog.qml
+        WidgetShell/WidgetShellHomeHost.qml
+        WidgetShell/WidgetShellNotationHost.qml
+        WidgetShell/WidgetShellPanelHost.qml
         WindowContent.qml
     RESOURCES
         FirstLaunchSetup/resources/MuseSounds.png
@@ -156,3 +169,6 @@ target_include_directories(appshell_qml PRIVATE
     FirstLaunchSetup
     PublishPage
 )
+
+# Classic (Qt Widgets) main window
+target_link_libraries(appshell_qml PRIVATE Qt::Widgets Qt::QuickWidgets)

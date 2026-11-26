@@ -22,6 +22,8 @@
 
 #include "themeapi.h"
 
+#include "ui/classicshell.h"
+
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QGroupBox>
@@ -160,6 +162,21 @@ void ThemeApi::update()
 bool ThemeApi::isDark() const
 {
     return configuration()->isDarkMode();
+}
+
+bool ThemeApi::classicStyle() const
+{
+    return isClassicShell();
+}
+
+QColor ThemeApi::bevelLightColor() const
+{
+    return QApplication::palette().color(QPalette::Light);
+}
+
+QColor ThemeApi::bevelDarkColor() const
+{
+    return QApplication::palette().color(QPalette::Dark);
 }
 
 QColor ThemeApi::backgroundPrimaryColor() const
@@ -461,6 +478,11 @@ void ThemeApi::calculateDefaultButtonSize()
 
 void ThemeApi::setupWidgetTheme()
 {
+    //! NOTE The classic (Qt Widgets) main window follows the platform's Qt style and palette
+    if (isClassicShell()) {
+        return;
+    }
+
     QColor fontPrimaryColorDisabled = fontPrimaryColor();
     fontPrimaryColorDisabled.setAlphaF(itemOpacityDisabled());
 
