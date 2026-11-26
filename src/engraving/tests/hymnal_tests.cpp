@@ -481,6 +481,8 @@ TEST_F(Engraving_HymnalTests, convertToSlides)
     score->startCmd(TranslatableString::untranslatable("Tag"));
     hymnal::setChorusTag(score, chords[4]);
     score->endCmd();
+    hymnal::findChorusTag(score)->setVisible(true);   // the user made the marker visible
+    score->style().set(Sid::lyricsJustifyWords, true);
     const size_t originalMeasures = score->nmeasures();
     // manual-only system breaks would put everything on one system once the breaks are removed
     score->style().set(Sid::onlyManualSystemBreaks, true);
@@ -525,6 +527,12 @@ TEST_F(Engraving_HymnalTests, convertToSlides)
     // chorus once at the end, lyrics kept
     EXPECT_EQ(lyricsAt(verseLen * 2 + Fraction(1, 4)), std::vector<String>({ u"0:ch5" }));
     EXPECT_EQ(hymnal::chorusTick(slides), verseLen * 2);
+    // the chorus marker is hidden on the slides (but still visible in the original)
+    ASSERT_TRUE(hymnal::findChorusTag(slides));
+    EXPECT_FALSE(hymnal::findChorusTag(slides)->visible());
+    EXPECT_TRUE(hymnal::findChorusTag(score)->visible());
+    EXPECT_DOUBLE_EQ(slides->style().styleS(Sid::lyricsMelismaDotDiameter).val(), 0.35);
+    EXPECT_FALSE(slides->style().styleB(Sid::lyricsJustifyWords));   // off unless asked for
 
     // page breaks before verse 2 and before the chorus
     const Measure* m1 = slides->firstMeasure();
@@ -991,6 +999,85 @@ TEST_F(Engraving_HymnalTests, fillTitleFrameFromProperties)
     // undo
     score->undoRedo(true, nullptr);
     EXPECT_EQ(texts()[TextStyleType::COMPOSER], std::vector<String>({ u"William F. Sherwin" }));
+
+    delete score;
+}
+
+// lyric lines grouped per verse get a brace with the verse number where they split,
+// and a closing brace where they join again
+TEST_F(Engraving_HymnalTests, lyricsVerseBraces)
+{
+    MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+    ASSERT_TRUE(score);
+    startNoteInput(score, DurationType::V_QUARTER);
+    score->startCmd(TranslatableString::untranslatable("Enter notes"));
+    for (int i = 0; i < 8; ++i) {
+        score->cmdAddPitch(67, false, false);
+    }
+    score->endCmd();
+
+    // measure 1: four lines (verse 1 = lines 0-1, verse 2 = lines 2-3); measure 2: one shared line
+    std::vector<Chord*> chords;
+    score->startCmd(TranslatableString::untranslatable("Lyrics"));
+    for (int i = 0; i < 8; ++i) {
+        Chord* c = toChord(score->tick2segment(Fraction(i, 4), true, SegmentType::ChordRest)->element(0));
+        chords.push_back(c);
+        const int lines = i < 4 ? 4 : 1;
+        for (int v = 0; v < lines; ++v) {
+            Lyrics* l = Factory::createLyrics(c);
+            l->setTrack(c->track());
+            l->setParent(c);
+            l->setVerse(v);
+            l->setPlainText(String(u"w%1").arg(i));
+            score->undoAddElement(l);
+        }
+    }
+    score->endCmd();
+
+    auto braces = [&](int chord, int verse) {
+        return chords[chord]->lyrics(verse, PlacementV::BELOW)->verseBraces();
+    };
+    auto braceCount = [&]() {
+        size_t n = 0;
+        for (Chord* c : chords) {
+            for (Lyrics* l : c->lyrics()) {
+                n += l->verseBraces().size();
+            }
+        }
+        return n;
+    };
+
+    score->doLayout();
+    EXPECT_EQ(braceCount(), 0u);   // off by default
+
+    score->style().set(Sid::lyricsLinesPerVerse, 2);
+    score->doLayout();
+    ASSERT_EQ(braceCount(), 4u);
+    // opening braces with the verse numbers, in front of the first lyrics
+    ASSERT_EQ(braces(0, 0).size(), 1u);
+    EXPECT_FALSE(braces(0, 0).front().closing);
+    EXPECT_EQ(braces(0, 0).front().number.text, u"1.");
+    EXPECT_LT(braces(0, 0).front().rect.right(), chords[0]->lyrics(0, PlacementV::BELOW)->ldata()->bbox().left());
+    ASSERT_EQ(braces(0, 2).size(), 1u);
+    EXPECT_EQ(braces(0, 2).front().number.text, u"2.");
+    // the brace spans both lines of the verse
+    const Lyrics* top = chords[0]->lyrics(0, PlacementV::BELOW);
+    const Lyrics* bottom = chords[0]->lyrics(1, PlacementV::BELOW);
+    const RectF r = braces(0, 0).front().rect.translated(top->pagePos());
+    EXPECT_LE(r.top(), top->pagePos().y() + top->ldata()->bbox().top() + 0.01);
+    EXPECT_GE(r.bottom(), bottom->pagePos().y() + bottom->ldata()->bbox().bottom() - 0.01);
+    // closing braces after the last split note of each verse
+    size_t closing = 0;
+    for (int v = 0; v < 4; ++v) {
+        for (const Lyrics::VerseBrace& b : braces(3, v)) {
+            closing += b.closing ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(closing, 2u);
+
+    // stable on relayout
+    score->doLayout();
+    EXPECT_EQ(braceCount(), 4u);
 
     delete score;
 }

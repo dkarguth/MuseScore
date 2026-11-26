@@ -69,6 +69,17 @@ public:
     // horizontal shift applied by lyrics word justification (layout state; reset by Lyrics layout)
     double justifyShift() const { return m_justifyShift; }
     void setJustifyShift(double v) { m_justifyShift = v; }
+
+    // braces grouping the lyric lines of one verse (Sid::lyricsLinesPerVerse), with the verse
+    // number; layout state in this item's coordinates, set on the lyric the brace is drawn next to
+    struct VerseBrace {
+        RectF rect;
+        bool closing = false;
+        TextFragment number;      // empty text: no number
+    };
+    const std::vector<VerseBrace>& verseBraces() const { return m_verseBraces; }
+    void addVerseBrace(const VerseBrace& b) { m_verseBraces.push_back(b); }
+    void clearVerseBraces() { m_verseBraces.clear(); }
     void add(EngravingItem*) override;
     void remove(EngravingItem*) override;
     bool isEditAllowed(EditData&) const override;
@@ -119,6 +130,7 @@ private:
     Fraction m_ticks;          // if > 0 then draw an underline to tick() + _ticks (melisma)
     LyricsSyllabic m_syllabic = LyricsSyllabic::SINGLE;
     double m_justifyShift = 0.0;
+    std::vector<VerseBrace> m_verseBraces;
     LyricsLine* m_separator = nullptr;
     bool m_needRemoveInvalidSegments = false;
     bool m_avoidBarlines = true;

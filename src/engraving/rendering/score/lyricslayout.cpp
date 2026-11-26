@@ -36,6 +36,11 @@
 #include "dom/stafftype.h"
 #include "dom/system.h"
 
+#include "draw/fontmetrics.h"
+
+#include <map>
+#include <set>
+
 #include "tlayout.h"
 #include "textlayout.h"
 #include "autoplace.h"
@@ -162,6 +167,7 @@ void LyricsLayout::layout(Lyrics* item, LayoutContext& ctx)
 
     ldata->setPosX(x);
     item->setJustifyShift(0.0);
+    item->clearVerseBraces();
 
     if (item->ticks().isNotZero()) {
         // set melisma end
@@ -747,6 +753,246 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
             l->setJustifyShift(s);
         }
     }
+}
+
+//---------------------------------------------------------
+//   layoutVerseBraces
+//    Optional (Sid::lyricsLinesPerVerse > 1): lyric lines are grouped per verse (lines
+//    1-2 are verse 1, 3-4 verse 2, ...), e.g. a verse sung to the first and the second time
+//    through a repeat. Where a group's lines split into separate lines of text, a brace
+//    with the verse number is drawn in front of them, and where they join again (or the
+//    music ends) a closing brace after them. A "split" is a note where some verse has
+//    lyrics on two or more of its lines; notes with lyrics on at most one line of each verse
+//    end it, notes without lyrics don't.
+//---------------------------------------------------------
+
+namespace {
+enum class VerseSplitState {
+    NONE,       // no lyrics
+    JOINED,     // lyrics, but no verse with more than one line
+    SPLIT,
+};
+
+void braceCollectLyrics(const Segment* segment, staff_idx_t staffIdx, std::vector<Lyrics*>& out)
+{
+    const track_idx_t strack = staffIdx * VOICES;
+    for (track_idx_t track = strack; track < strack + VOICES; ++track) {
+        const EngravingItem* e = segment->element(track);
+        if (!e || !e->isChordRest()) {
+            continue;
+        }
+        for (Lyrics* l : toChordRest(e)->lyrics()) {
+            if (!l->placeAbove() && l->visible() && !l->plainText().isEmpty()) {
+                out.push_back(l);
+            }
+        }
+    }
+}
+
+VerseSplitState braceSplitState(const Segment* segment, staff_idx_t staffIdx, int linesPerVerse)
+{
+    std::vector<Lyrics*> lyrics;
+    braceCollectLyrics(segment, staffIdx, lyrics);
+    if (lyrics.empty()) {
+        return VerseSplitState::NONE;
+    }
+    std::map<int, std::set<int> > lines;   // verse group -> lines with lyrics
+    for (const Lyrics* l : lyrics) {
+        std::set<int>& g = lines[l->verse() / linesPerVerse];
+        g.insert(l->verse());
+        if (g.size() > 1) {
+            return VerseSplitState::SPLIT;
+        }
+    }
+    return VerseSplitState::JOINED;
+}
+
+// the first state other than NONE before / after the given segment (limited look-around)
+VerseSplitState braceNeighbourState(const Segment* segment, staff_idx_t staffIdx, int linesPerVerse, bool forward)
+{
+    int steps = 0;
+    for (const Segment* s = forward ? segment->next1(SegmentType::ChordRest) : segment->prev1(SegmentType::ChordRest);
+         s && steps < 500; s = forward ? s->next1(SegmentType::ChordRest) : s->prev1(SegmentType::ChordRest), ++steps) {
+        const VerseSplitState state = braceSplitState(s, staffIdx, linesPerVerse);
+        if (state != VerseSplitState::NONE) {
+            return state;
+        }
+    }
+    return VerseSplitState::NONE;
+}
+
+bool braceStartsWithVerseNumber(const Lyrics* l)
+{
+    const String text = l->plainText().trimmed();
+    size_t i = 0;
+    while (i < text.size() && text.at(i).isDigit()) {
+        ++i;
+    }
+    return i > 0 && i < text.size() && text.at(i) == u'.';
+}
+}
+
+void LyricsLayout::layoutVerseBraces(System* system, LayoutContext& ctx)
+{
+    std::vector<Segment*> segments;
+    for (MeasureBase* mb : system->measures()) {
+        if (!mb->isMeasure()) {
+            continue;
+        }
+        for (Segment& segment : toMeasure(mb)->segments()) {
+            if (segment.isChordRestType()) {
+                segments.push_back(&segment);
+                for (EngravingItem* e : segment.elist()) {
+                    if (e && e->isChordRest()) {
+                        for (Lyrics* l : toChordRest(e)->lyrics()) {
+                            l->clearVerseBraces();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const int linesPerVerse = ctx.conf().styleI(Sid::lyricsLinesPerVerse);
+    if (linesPerVerse < 2 || segments.empty()) {
+        return;
+    }
+
+    const double sp = ctx.conf().spatium();
+    const double gap = 0.5 * sp;            // between the lyrics and a closing brace
+    const double openGap = 0.8 * sp;        // between an opening brace and the lyrics (its arms point at them)
+    const double numberGap = 0.35 * sp;     // between the verse number and the brace
+
+    for (staff_idx_t staffIdx = 0; staffIdx < system->staves().size(); ++staffIdx) {
+        if (!system->staff(staffIdx)->show()) {
+            continue;
+        }
+
+        // split sections on this system: [first, last] segment indices, with whether they
+        // start / end here (or continue from / onto another system)
+        struct Section {
+            size_t first = 0;
+            size_t last = 0;
+            bool opens = true;
+            bool closes = true;
+        };
+        std::vector<Section> sections;
+        bool inSection = braceNeighbourState(segments.front(), staffIdx, linesPerVerse, false) == VerseSplitState::SPLIT;
+        if (inSection) {
+            sections.push_back({ 0, 0, false, true });
+        }
+        bool sectionHasSplit = false;
+        for (size_t i = 0; i < segments.size(); ++i) {
+            const VerseSplitState state = braceSplitState(segments[i], staffIdx, linesPerVerse);
+            if (state == VerseSplitState::SPLIT) {
+                if (!inSection) {
+                    sections.push_back({ i, i, true, true });
+                    inSection = true;
+                }
+                sections.back().last = i;
+                sectionHasSplit = true;
+            } else if (state == VerseSplitState::JOINED && inSection) {
+                if (!sectionHasSplit) {
+                    // continued from the previous system, but joins before any split note here:
+                    // the closing brace goes after the lyrics up to this point
+                    sections.back().last = i > 0 ? i - 1 : 0;
+                    if (i == 0) {
+                        sections.pop_back();   // nothing on this system to close around
+                    }
+                }
+                inSection = false;
+                sectionHasSplit = false;
+            }
+        }
+        if (inSection && braceNeighbourState(segments.back(), staffIdx, linesPerVerse, true) == VerseSplitState::SPLIT) {
+            sections.back().closes = false;
+        }
+
+        for (const Section& section : sections) {
+            // first and last lyric of every line within the section
+            std::map<int, std::pair<Lyrics*, Lyrics*> > lines;
+            for (size_t i = section.first; i <= section.last; ++i) {
+                std::vector<Lyrics*> lyrics;
+                braceCollectLyrics(segments[i], staffIdx, lyrics);
+                for (Lyrics* l : lyrics) {
+                    auto [it, inserted] = lines.insert({ l->verse(), { l, l } });
+                    if (!inserted) {
+                        it->second.second = l;
+                    }
+                }
+            }
+
+            std::map<int, std::vector<std::pair<Lyrics*, Lyrics*> > > groups;
+            for (const auto& [verse, firstLast] : lines) {
+                groups[verse / linesPerVerse].push_back(firstLast);
+            }
+
+            for (const auto& [group, groupLines] : groups) {
+                if (groupLines.size() < 2) {
+                    continue;
+                }
+                auto pageBox = [](const Lyrics* l) {
+                    return l->ldata()->bbox().translated(l->pagePos());
+                };
+
+                if (section.opens) {
+                    Lyrics* owner = groupLines.front().first;
+                    double left = DBL_MAX;
+                    double top = DBL_MAX;
+                    double bottom = -DBL_MAX;
+                    for (const auto& line : groupLines) {
+                        const RectF r = pageBox(line.first);
+                        left = std::min(left, r.left());
+                        top = std::min(top, r.top());
+                        bottom = std::max(bottom, r.bottom());
+                    }
+                    addBrace(owner, left - openGap, top, bottom, false, braceStartsWithVerseNumber(owner) ? -1 : group + 1, numberGap);
+                }
+                if (section.closes) {
+                    Lyrics* owner = groupLines.front().second;
+                    double right = -DBL_MAX;
+                    double top = DBL_MAX;
+                    double bottom = -DBL_MAX;
+                    for (const auto& line : groupLines) {
+                        const RectF r = pageBox(line.second);
+                        if (r.right() > right) {
+                            right = r.right();
+                            owner = line.second;
+                        }
+                        top = std::min(top, r.top());
+                        bottom = std::max(bottom, r.bottom());
+                    }
+                    addBrace(owner, right + gap, top, bottom, true, -1, numberGap);
+                }
+            }
+        }
+    }
+}
+
+// adds a brace spanning [top, bottom] (page coordinates) to the lyric, with its inner edge at x
+void LyricsLayout::addBrace(Lyrics* owner, double x, double top, double bottom, bool closing, int number, double numberGap)
+{
+    const RectF glyph = owner->symBbox(SymId::brace);
+    const double height = bottom - top;
+    if (glyph.isEmpty() || height <= 0.0) {
+        return;
+    }
+    const double width = std::max(glyph.width() * height / glyph.height(), 0.6 * owner->spatium());
+
+    const PointF origin = owner->pagePos();
+    Lyrics::VerseBrace brace;
+    brace.closing = closing;
+    brace.rect = RectF(closing ? x : x - width, top, width, height).translated(-origin);
+
+    if (number > 0 && !owner->ldata()->blocks.empty() && !owner->ldata()->blocks.front().fragments().empty()) {
+        TextFragment f(owner->ldata()->blocks.front().fragments().front());
+        f.text = String::number(number) + u".";
+        const muse::draw::FontMetrics fm(f.font(owner));
+        const double w = fm.width(f.text);
+        f.pos = PointF(brace.rect.left() - numberGap - w, brace.rect.center().y() + fm.capHeight() * 0.5);
+        brace.number = f;
+    }
+    owner->addVerseBrace(brace);
 }
 
 void LyricsLayout::computeVerticalPositions(System* system, LayoutContext& ctx)

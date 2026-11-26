@@ -158,6 +158,12 @@ sub processScore {
     my $count = @labels < @pages ? scalar(@labels) : scalar(@pages);
     my ($width, $height) = pngSize($pages[0]);
 
+    # whole-presentation files are named after the slide shape, so 16:9 and 4:3 versions
+    # of a song can sit side by side, e.g. "Song Title (16x9).pptx"
+    my $aspect = aspectName($width, $height);
+    my $baseName = "$safeTitle ($aspect)";
+    print("Slide shape: $aspect ($width x $height pixels)\n") if($verbose);
+
     # slides in page order
     my @slides;
     foreach my $i (0..$count - 1) {
@@ -211,20 +217,20 @@ sub processScore {
     }
 
     if($wanted{pdf}) {
-        my $name = File::Spec->catfile($outputDir, "$safeTitle.pdf");
+        my $name = File::Spec->catfile($outputDir, "$baseName.pdf");
         writePdf($name, [ map { $_->{burned} } @sequence ]);
         print("Wrote '$name'\n");
     }
 
     if($wanted{pptx} or $wanted{ppt}) {
-        my $pptx = $wanted{pptx} ? File::Spec->catfile($outputDir, "$safeTitle.pptx")
-                                 : File::Spec->catfile($tmpDir, "$safeTitle.pptx");
+        my $pptx = $wanted{pptx} ? File::Spec->catfile($outputDir, "$baseName.pptx")
+                                 : File::Spec->catfile($tmpDir, "$baseName.pptx");
         writePptx($pptx, \@sequence, $width, $height, $footer, $title);
         print("Wrote '$pptx'\n") if($wanted{pptx});
 
         if($wanted{ppt}) {
             convertToPpt($pptx, $outputDir);
-            print("Wrote '" . File::Spec->catfile($outputDir, "$safeTitle.ppt") . "'\n");
+            print("Wrote '" . File::Spec->catfile($outputDir, "$baseName.ppt") . "'\n");
         }
     }
 }
@@ -632,6 +638,17 @@ sub findProgram {
 
 # ---------------------------------------------------------------------------------------------------
 
+# "16x9", "4x3", or the ratio for other slide sizes (e.g. "1.50x1")
+sub aspectName {
+    my ($width, $height) = @_;
+    return 'unknown' if(!$width or !$height);
+    my $ratio = $width / $height;
+    return '16x9' if(abs($ratio - 16 / 9) < 0.03);
+    # slides made by older versions of the converter used 5 x 4 in (1.25) for 4:3
+    return '4x3' if(abs($ratio - 4 / 3) < 0.03 or abs($ratio - 5 / 4) < 0.03);
+    return sprintf('%.2fx1', $ratio);
+}
+
 sub safeFilename {
     my $name = $_[0];
     $name =~ s{[/\\:*?"<>|]}{_}g;
@@ -712,6 +729,9 @@ Prints the full manual page and exits
 Output format: B<pptx> (default), B<ppt>, B<pdf> or B<png>. Repeat the option or separate
 formats with commas to make several, e.g. B<-f pptx,pdf>. B<png> writes one image per slide
 named "Song Title - 1-2.png" or "Song Title - C-1.png" with the header already on it.
+The B<pptx>, B<ppt> and B<pdf> files are named after the slide shape, e.g.
+"Song Title (16x9).pptx" or "Song Title (4x3).pptx", so both versions of a song can be
+kept in the same folder.
 B<ppt> needs LibreOffice.
 
 =item B<--outputDir [-o]>

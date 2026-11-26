@@ -75,12 +75,15 @@ struct SlidesOptions {
     bool newSlidePerVerse = true;       // page break before each verse's copy
     bool chorusOnNewSlide = true;       // page break before the chorus (which comes once, after the last verse)
     int measuresPerSystem = 0;          // 0 = automatic
+    bool onlyManualSystemBreaks = false; // "disable automatic system breaks" on the slides
 
     bool slideSpacing = true;           // wider staff and system distances
     double spatiumMM = 0.064 * 25.4;    // staff space in mm (0.064 in), 0 = keep
     bool hidePageNumbersHeadersFooters = true;
     double lyricsFontSize = 15.0;       // 0 = keep
+    double melismaDotDiameter = 0.35;   // lyric extender dot size in sp, 0 = keep
     bool lyricsBold = true;
+    bool justifyLyrics = false;         // "even out space between words" for the lyrics
 };
 
 //! Builds a new score for slides from `original` (which is not modified):

@@ -59,6 +59,7 @@ public:
 
     static void computeVerticalPositions(System* system, LayoutContext& ctx);
     static void justifyWords(System* system, LayoutContext& ctx);
+    static void layoutVerseBraces(System* system, LayoutContext& ctx);
 
 private:
     static void createOrRemoveLyricsLine(Lyrics* item, LayoutContext& ctx);
@@ -69,6 +70,7 @@ private:
     static Lyrics* findNextLyrics(const ChordRest* endChordRest, int verseNumber);
 
     static void computeVerticalPositions(staff_idx_t staffIdx, System* system, LayoutContext& ctx);
+    static void addBrace(Lyrics* owner, double x, double top, double bottom, bool closing, int number, double numberGap);
     static void justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift, double rightLimit);
     static void collectLyricsVerses(staff_idx_t staffIdx, System* system, LyricsVersesMap& lyricsVersesAbove,
                                     LyricsVersesMap& lyricsVersesBelow);

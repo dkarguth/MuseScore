@@ -953,6 +953,7 @@ void SystemLayout::layoutLyrics(const ElementsToLayout& elements, LayoutContext&
         TLayout::layoutSystem(sp, system, ctx);
     }
     LyricsLayout::computeVerticalPositions(system, ctx);
+    LyricsLayout::layoutVerseBraces(system, ctx);
 }
 
 void SystemLayout::layoutVoltas(const ElementsToLayout& elementsToLayout, LayoutContext& ctx)

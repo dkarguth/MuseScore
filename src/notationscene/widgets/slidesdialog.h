@@ -69,5 +69,7 @@ private:
     QCheckBox* m_hidePageNumbers = nullptr;
     QDoubleSpinBox* m_lyricsSize = nullptr;
     QCheckBox* m_lyricsBold = nullptr;
+    QCheckBox* m_justifyLyrics = nullptr;
+    QCheckBox* m_onlyManualSystemBreaks = nullptr;
 };
 }

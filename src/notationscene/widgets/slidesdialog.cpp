@@ -114,7 +114,8 @@ SlidesDialog::SlidesDialog(QWidget* parent)
 
     m_linesPerVerse = new QSpinBox(this);
     m_linesPerVerse->setRange(1, 4);
-    m_linesPerVerse->setValue(1);
+    // the score's own setting (Format > Style > Lyrics), used for its verse braces
+    m_linesPerVerse->setValue(score ? std::clamp(score->style().styleI(Sid::lyricsLinesPerVerse), 1, 4) : 1);
     m_linesPerVerse->setToolTip(slidesTr("Use 2 when each verse has one lyric line for the first time through a repeat "
                                          "and another line for the second time"));
     structureForm->addRow(slidesTr("Lyric lines per verse:"), m_linesPerVerse);
@@ -153,7 +154,7 @@ SlidesDialog::SlidesDialog(QWidget* parent)
     auto* sizeForm = new QFormLayout(sizeBox);
     m_size = new QComboBox(this);
     m_size->addItem(slidesTr("16:9 (7.11 × 4 in)"), SlidesSize16x9);
-    m_size->addItem(slidesTr("4:3 (5 × 4 in)"), SlidesSize4x3);
+    m_size->addItem(slidesTr("4:3 (5.333 × 4 in)"), SlidesSize4x3);
     m_size->addItem(slidesTr("Custom"), SlidesSizeCustom);
     m_size->setCurrentIndex(s_slidesLastUsed.size);
     sizeForm->addRow(slidesTr("Size:"), m_size);
@@ -161,7 +162,7 @@ SlidesDialog::SlidesDialog(QWidget* parent)
     auto* customRow = new QHBoxLayout();
     m_width = new QDoubleSpinBox(this);
     m_width->setRange(1.0, 40.0);
-    m_width->setDecimals(2);
+    m_width->setDecimals(3);
     m_width->setSingleStep(0.25);
     m_width->setSuffix(slidesTr(" in"));
     m_width->setValue(s_slidesLastUsed.customWidth);
@@ -208,6 +209,12 @@ SlidesDialog::SlidesDialog(QWidget* parent)
     m_measuresPerSystem->setValue(last.measuresPerSystem);
     layoutForm->addRow(slidesTr("Measures per system:"), m_measuresPerSystem);
 
+    m_onlyManualSystemBreaks = new QCheckBox(slidesTr("Disable automatic system breaks"), this);
+    m_onlyManualSystemBreaks->setToolTip(slidesTr("Systems break only at line breaks, including the ones added by "
+                                                  "\"Measures per system\". Without either, each slide is one system."));
+    m_onlyManualSystemBreaks->setChecked(last.onlyManualSystemBreaks);
+    layoutForm->addRow(m_onlyManualSystemBreaks);
+
     m_hidePageNumbers = new QCheckBox(slidesTr("Hide page numbers, headers and footers"), this);
     m_hidePageNumbers->setChecked(last.hidePageNumbersHeadersFooters);
     layoutForm->addRow(m_hidePageNumbers);
@@ -246,6 +253,12 @@ SlidesDialog::SlidesDialog(QWidget* parent)
     lyricsRow->addWidget(m_lyricsBold);
     lyricsRow->addStretch();
     lookForm->addRow(slidesTr("Lyrics font size:"), lyricsRow);
+
+    m_justifyLyrics = new QCheckBox(slidesTr("Even out space between lyric words"), this);
+    m_justifyLyrics->setToolTip(slidesTr("Shift lyric words for readability instead of centering each syllable "
+                                         "under its note (see Format > Style > Lyrics)"));
+    m_justifyLyrics->setChecked(last.justifyLyrics);
+    lookForm->addRow(m_justifyLyrics);
     mainLayout->addWidget(lookBox);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -268,7 +281,7 @@ void SlidesDialog::updateSizeControls()
         m_height->setValue(4.0);
         staffSpace = 0.064;
     } else if (choice == SlidesSize4x3) {
-        m_width->setValue(5.0);
+        m_width->setValue(16.0 / 3.0);   // true 4:3 at the same 4 in height (and scale) as 16:9
         m_height->setValue(4.0);
         staffSpace = 0.060;
     } else {
@@ -337,6 +350,8 @@ void SlidesDialog::accept()
     o.hidePageNumbersHeadersFooters = m_hidePageNumbers->isChecked();
     o.lyricsFontSize = m_lyricsSize->value();
     o.lyricsBold = m_lyricsBold->isChecked();
+    o.justifyLyrics = m_justifyLyrics->isChecked();
+    o.onlyManualSystemBreaks = m_onlyManualSystemBreaks->isChecked();
 
     // remember for next time (keep the user's choices for options that were disabled here)
     s_slidesLastUsed.size = m_size->currentIndex();

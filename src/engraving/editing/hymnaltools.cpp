@@ -461,6 +461,10 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
         for (size_t i = 1; i < tags.size(); ++i) {
             base->undoRemoveElement(tags[i]);
         }
+        // the marker is for MuseScore only: never shown on the slides
+        if (!tags.empty() && tags.front()->visible()) {
+            tags.front()->undoChangeProperty(Pid::VISIBLE, false);
+        }
     }
 
     // the chorus is moved to the end, so it must start on a measure boundary
@@ -643,6 +647,12 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
     if (o.lyricsFontSize > 0.0) {
         base->undoChangeStyleVal(Sid::lyricsOddFontSize, o.lyricsFontSize);
         base->undoChangeStyleVal(Sid::lyricsEvenFontSize, o.lyricsFontSize);
+    }
+    base->undoChangeStyleVal(Sid::lyricsJustifyWords, o.justifyLyrics);
+    base->undoChangeStyleVal(Sid::lyricsLinesPerVerse, 1);   // one verse line per slide: no verse braces
+    base->undoChangeStyleVal(Sid::onlyManualSystemBreaks, o.onlyManualSystemBreaks);
+    if (o.melismaDotDiameter > 0.0) {
+        base->undoChangeStyleVal(Sid::lyricsMelismaDotDiameter, Spatium(o.melismaDotDiameter));
     }
     if (o.lyricsBold) {
         base->undoChangeStyleVal(Sid::lyricsOddFontStyle, int(FontStyle::Bold));

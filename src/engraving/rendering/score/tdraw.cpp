@@ -2202,6 +2202,25 @@ void TDraw::draw(const Lyrics* item, Painter* painter, const PaintOptions& opt)
 {
     TRACE_DRAW_ITEM;
     drawTextBase(item, painter, opt);
+
+    // verse braces (Sid::lyricsLinesPerVerse)
+    const RectF glyph = item->symBbox(SymId::brace);
+    for (const Lyrics::VerseBrace& brace : item->verseBraces()) {
+        if (glyph.isEmpty()) {
+            break;
+        }
+        painter->setPen(item->textColor(opt));
+        painter->save();
+        // scale the glyph's bounding box onto the brace rectangle; a closing brace is mirrored
+        painter->translate(brace.closing ? brace.rect.right() : brace.rect.left(), brace.rect.top());
+        painter->scale((brace.closing ? -1.0 : 1.0) * brace.rect.width() / glyph.width(), brace.rect.height() / glyph.height());
+        item->drawSymbol(SymId::brace, painter, PointF(-glyph.left(), -glyph.top()));
+        painter->restore();
+
+        if (!brace.number.text.isEmpty()) {
+            draw(brace.number, item, painter);
+        }
+    }
 }
 
 

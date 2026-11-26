@@ -393,6 +393,7 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::lyricsJustifyMaxShift, false, lyricsJustifyMaxShift, resetLyricsJustifyMaxShift },
         { StyleId::lyricsJustifyMinWordGap, false, lyricsJustifyMinWordGap, resetLyricsJustifyMinWordGap },
         { StyleId::lyricsJustifyMaxWordGap, false, lyricsJustifyMaxWordGap, resetLyricsJustifyMaxWordGap },
+        { StyleId::lyricsLinesPerVerse, false, lyricsLinesPerVerse, resetLyricsLinesPerVerse },
         { StyleId::lyricsLimitDashCount, false, limitDashCount, 0 },
         { StyleId::lyricsMaxDashCount, false, lyricsMaxDashCount, resetLyricsMaxDashCount },
         { StyleId::lyricsCenterDashedSyllables, false, lyricsCenterDashedSyllables, lyricsResetCenterDashedSyllables },
