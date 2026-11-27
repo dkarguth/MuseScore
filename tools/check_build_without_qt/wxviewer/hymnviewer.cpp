@@ -20,7 +20,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//! hymn_viewer_wx [score.mscz] [--substitute "Missing Family=Installed Family"]...
+//! hymn_viewer_wx [score.mscz] [--substitute "Missing Family=Installed Family"]... [--colors 256]
 //!
 //! Read-only score viewer: MuseScore's engraving engine (no Qt) laid out and
 //! rendered by noqt::Document, shown in a wxWidgets window.
@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "../noqtengine.h"
+#include "../palette.h"
 
 namespace {
 std::string toUtf8(const wxString& s)
@@ -74,6 +75,9 @@ enum {
 };
 
 const wxString APP_NAME = wxT("Hymn Viewer");
+
+// --colors 256: treat the screen as a 256-colour (palette) display
+bool g_forcePaletteMode = false;
 
 wxString defaultScoresDir()
 {
@@ -250,6 +254,9 @@ private:
             wxImage img(r.width, r.height, false);
             RenderStats stats;
             m_doc->renderRgb(i, pixelsPerUnit(), 0.0, 0.0, img.GetData(), r.width, r.height, r.width * 3, stats);
+            if (m_paletteMode) {
+                noqt::reduceToStaticPalette(img.GetData(), r.width, r.height, r.width * 3);
+            }
             m_cache[i] = wxBitmap(img);
         }
         return m_cache[i];
@@ -264,6 +271,15 @@ private:
         dc.Clear();
         if (!m_doc) {
             return;
+        }
+
+        // The colour depth can change while running (Display Properties)
+        const bool paletteMode = g_forcePaletteMode || wxDisplayDepth() <= 8;
+        if (paletteMode != m_paletteMode) {
+            m_paletteMode = paletteMode;
+            for (wxBitmap& b : m_cache) {
+                b = wxBitmap();
+            }
         }
 
         int vx, vy;
@@ -336,6 +352,7 @@ private:
     Fit m_fit = Fit::Width;
     int m_screenDpi = 96;
     bool m_notifyOnIdle = false;
+    bool m_paletteMode = false; // pages rendered for a 256-colour display
     std::vector<wxRect> m_pageRects; // virtual (unscrolled) pixel positions
     std::vector<wxBitmap> m_cache;   // rendered pages at m_zoom
 
@@ -591,6 +608,9 @@ public:
                 if (eq != std::string::npos) {
                     substitutes.push_back({ s.substr(0, eq), s.substr(eq + 1) });
                 }
+            } else if (arg == wxT("--colors") && i + 1 < argc) {
+                // --colors 256: render for a palette display even on a deeper one (for testing)
+                g_forcePaletteMode = wxString(argv[++i]) == wxT("256");
             } else {
                 file = arg;
             }

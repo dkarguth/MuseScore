@@ -96,6 +96,8 @@ add_library(noqt_engine STATIC
     svgexport.h
     raster.cpp
     raster.h
+    palette.cpp
+    palette.h
 
     # MuseScore's FreeType font engine (not built by DRAW_NO_INTERNAL)
     ${MU_ROOT}/src/framework/draw/internal/fontprovider.cpp

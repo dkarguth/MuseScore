@@ -20,7 +20,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//! score_layout_noqt <score.mscz> <outdir> [--substitute "Missing Family=Installed Family"]... [--png-dpi N]
+//! score_layout_noqt <score.mscz> <outdir> [--substitute "Missing Family=Installed Family"]... [--png-dpi N [--colors 256]]
 //!
 //! Loads a score, lays it out and writes each page as SVG (and, with --png-dpi,
 //! as PPM rendered by the FreeType rasterizer), using only the engraving engine
@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "noqtengine.h"
+#include "palette.h"
 
 static void printStats(const RenderStats& st)
 {
@@ -48,7 +49,7 @@ static void printStats(const RenderStats& st)
 int main(int argc, char** argv)
 {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <score.mscz> <outdir> [--substitute \"Missing=Installed\"]... [--png-dpi N]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <score.mscz> <outdir> [--substitute \"Missing=Installed\"]... [--png-dpi N [--colors 256]]\n", argv[0]);
         return 2;
     }
     const std::string scorePath = argv[1];
@@ -56,6 +57,7 @@ int main(int argc, char** argv)
     noqt::EngineOptions options;
     std::vector<noqt::FontSubstitute>& substitutes = options.substitutes;
     double rasterDpi = 0.0;
+    bool paletteColours = false;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         const std::string arg = argv[i + 1];
@@ -66,6 +68,8 @@ int main(int argc, char** argv)
             }
         } else if (opt == "--png-dpi") {
             rasterDpi = std::stod(arg);
+        } else if (opt == "--colors") {
+            paletteColours = arg == "256";
         }
     }
     std::filesystem::create_directories(outDir);
@@ -119,6 +123,9 @@ int main(int argc, char** argv)
             std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
             RenderStats rs;
             doc->renderRgb(pi, scale, 0, 0, rgb.data(), w, h, w * 3, rs);
+            if (paletteColours) {
+                noqt::reduceToStaticPalette(rgb.data(), w, h, w * 3);
+            }
             const std::string ppm = (outDir / ("page-" + std::to_string(pi + 1) + ".ppm")).string();
             std::ofstream f(ppm, std::ios::binary);
             f << "P6\n" << w << " " << h << "\n255\n";
