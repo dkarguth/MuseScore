@@ -22,9 +22,11 @@
 
 //! hymn_viewer_wx [score.mscz] [--substitute "Missing Family=Installed Family"]... [--colors 256]
 //!
-//! Score viewer with a first editing proof (select a note, Up/Down arrows change
-//! its pitch, undo/redo, save): MuseScore's engraving engine (no Qt) laid out and
-//! rendered by noqt::Document, shown in a wxWidgets window.
+//! Score viewer and editor: selection and navigation, note input, durations,
+//! accidentals, ties, voices, undo/redo and save, with keyboard shortcuts the
+//! user can redefine (Edit > Keyboard Shortcuts; see shortcuts.h). MuseScore's
+//! engraving engine (no Qt), laid out and rendered by noqt::Document, shown in
+//! a wxWidgets window.
 //!
 //! Written against the API common to wxWidgets 2.8 and 3.x, so the same code
 //! builds for Windows 2000 (wx 2.8) and current systems (wx 3.2).
@@ -43,6 +45,7 @@
 
 #include "../noqtengine.h"
 #include "../palette.h"
+#include "shortcuts.h"
 
 namespace {
 std::string toUtf8(const wxString& s)
@@ -73,12 +76,12 @@ enum {
     ID_FIT_WIDTH,
     ID_FIT_PAGE,
     ID_ZOOM_COMBO,
-    ID_PITCH_UP,
-    ID_PITCH_DOWN,
 };
 
 // Selection outline (MuseScore's voice 1 blue)
 const wxColour SELECTION_COLOUR(0, 101, 191);
+// Note input cursor, per voice (MuseScore's voice colours)
+const wxColour VOICE_COLOURS[4] = { wxColour(0, 101, 191), wxColour(0, 127, 0), wxColour(197, 63, 0), wxColour(195, 25, 137) };
 
 const wxString APP_NAME = wxT("Hymn Viewer");
 
@@ -113,7 +116,7 @@ public:
     };
 
     explicit ScoreCanvas(wxWindow* parent)
-        : wxScrolledWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHSCROLL | wxVSCROLL | wxSUNKEN_BORDER)
+        : wxScrolledWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHSCROLL | wxVSCROLL | wxSUNKEN_BORDER | wxWANTS_CHARS)
     {
         SetBackgroundStyle(wxBG_STYLE_CUSTOM);
         SetScrollRate(16, 16);
@@ -122,6 +125,8 @@ public:
     }
 
     std::function<void()> onViewChanged;
+    //! Runs the action bound to a shortcut; false if none applies (the key is then passed on)
+    std::function<bool(const wxString&)> onShortcut;
 
     //! After an edit: pages are rendered again (their number may have changed); the view stays put
     void documentChanged()
@@ -330,7 +335,54 @@ private:
             dc.DrawRectangle(r.x + static_cast<int>(sel.x * s) - 3, r.y + static_cast<int>(sel.y * s) - 3,
                              static_cast<int>(sel.width * s) + 6, static_cast<int>(sel.height * s) + 6);
         }
+
+        // Note input: where the next note goes, in the voice's colour
+        const noqt::InputCursor cursor = m_doc->inputCursor();
+        if (cursor.visible && cursor.rect.page < m_pageRects.size()) {
+            const wxRect page = m_pageRects[cursor.rect.page];
+            const wxRect c(page.x + static_cast<int>(cursor.rect.x * s), page.y + static_cast<int>(cursor.rect.y * s),
+                           std::max(4, static_cast<int>(cursor.rect.width * s)), static_cast<int>(cursor.rect.height * s));
+            dc.SetPen(wxPen(VOICE_COLOURS[cursor.voice % 4], 3));
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawRectangle(c.x, c.y, c.width, c.height);
+        }
     }
+
+public:
+    //! Scrolls so that a rectangle on a page (engraving units) is visible
+    void showRect(const noqt::PageRect& rect)
+    {
+        if (rect.page >= m_pageRects.size()) {
+            return;
+        }
+        const double s = pixelsPerUnit();
+        const wxRect page = m_pageRects[rect.page];
+        const int margin = 40;
+        const wxRect want(page.x + static_cast<int>(rect.x * s) - margin, page.y + static_cast<int>(rect.y * s) - margin,
+                          static_cast<int>(rect.width * s) + 2 * margin, static_cast<int>(rect.height * s) + 2 * margin);
+        int vx, vy;
+        CalcUnscrolledPosition(0, 0, &vx, &vy);
+        const wxSize cs = GetClientSize();
+        int nx = vx, ny = vy;
+        if (want.x < vx) {
+            nx = want.x;
+        } else if (want.GetRight() > vx + cs.x) {
+            nx = std::min(want.x, want.GetRight() - cs.x);
+        }
+        if (want.y < vy) {
+            ny = want.y;
+        } else if (want.GetBottom() > vy + cs.y) {
+            ny = std::min(want.y, want.GetBottom() - cs.y);
+        }
+        if (nx != vx || ny != vy) {
+            int ux, uy;
+            GetScrollPixelsPerUnit(&ux, &uy);
+            Scroll(ux > 0 ? std::max(0, nx) / ux : -1, uy > 0 ? std::max(0, ny) / uy : -1);
+            notify();
+        }
+    }
+
+private:
 
     void OnLeftDown(wxMouseEvent& event)
     {
@@ -356,37 +408,25 @@ private:
         notify();
     }
 
-    //! Keys that act on the selection; everything else scrolls as usual
+    // Keys: named keys and Ctrl/Alt combinations arrive as EVT_KEY_DOWN, typed
+    // characters as EVT_CHAR (see shortcuts.h). A key whose action doesn't apply
+    // right now is passed on, so e.g. the arrows scroll when nothing is selected.
     void OnKeyDown(wxKeyEvent& event)
     {
-        if (!m_doc || !m_doc->hasSelection() || event.HasModifiers()) {
-            event.Skip();
+        const wxString s = shortcuts::fromKeyDown(event);
+        if (!s.empty() && onShortcut && onShortcut(s)) {
             return;
         }
-        switch (event.GetKeyCode()) {
-        case WXK_UP:
-            sendCommand(ID_PITCH_UP);
-            break;
-        case WXK_DOWN:
-            sendCommand(ID_PITCH_DOWN);
-            break;
-        case WXK_ESCAPE:
-            m_doc->clearSelection();
-            Refresh();
-            notify();
-            break;
-        default:
-            event.Skip();
-            break;
-        }
+        event.Skip();
     }
 
-    //! Runs a menu command in the frame, so keys and menus share one implementation
-    void sendCommand(int id)
+    void OnChar(wxKeyEvent& event)
     {
-        wxCommandEvent command(wxEVT_COMMAND_MENU_SELECTED, id);
-        command.SetEventObject(this);
-        GetParent()->GetEventHandler()->ProcessEvent(command);
+        const wxString s = shortcuts::fromChar(event);
+        if (!s.empty() && onShortcut && onShortcut(s)) {
+            return;
+        }
+        event.Skip();
     }
 
     void OnEraseBackground(wxEraseEvent&) {}
@@ -456,9 +496,24 @@ BEGIN_EVENT_TABLE(ScoreCanvas, wxScrolledWindow)
     EVT_IDLE(ScoreCanvas::OnIdle)
     EVT_LEFT_DOWN(ScoreCanvas::OnLeftDown)
     EVT_KEY_DOWN(ScoreCanvas::OnKeyDown)
+    EVT_CHAR(ScoreCanvas::OnChar)
 END_EVENT_TABLE()
 
 // --- MainFrame -------------------------------------------------------------
+
+namespace {
+// Every action gets a menu/tool id in this range
+const int ID_ACTION_FIRST = wxID_HIGHEST + 1000;
+const int ID_ACTION_LAST = wxID_HIGHEST + 1999;
+
+// Menus, in menu bar order; actions of a "Notes/..." category go in a submenu of Notes
+const wxChar* MENU_ORDER[] = { wxT("File"), wxT("Edit"), wxT("View"), wxT("Selection"), wxT("Notes"), wxT("Help") };
+
+wxString shortcutsFilePath()
+{
+    return wxStandardPaths::Get().GetUserDataDir() + wxFileName::GetPathSeparator() + wxT("shortcuts.txt");
+}
+}
 
 class MainFrame : public wxFrame
 {
@@ -468,57 +523,21 @@ public:
     {
         m_lastDir = defaultScoresDir();
 
-        wxMenu* file = new wxMenu;
-        file->Append(wxID_OPEN, wxT("&Open...\tCtrl+O"), wxT("Open a score"));
-        file->Append(wxID_SAVE, wxT("&Save\tCtrl+S"), wxT("Save the score"));
-        file->Append(wxID_SAVEAS, wxT("Save &As...\tCtrl+Shift+S"), wxT("Save the score under a new name"));
-        file->Append(wxID_CLOSE, wxT("&Close\tCtrl+W"), wxT("Close the score"));
-        file->AppendSeparator();
-        file->Append(wxID_EXIT, wxT("E&xit"), wxT("Quit ") + APP_NAME);
+        buildActions();
+        m_keymap.setDefaults(m_actions);
+        wxString error;
+        if (!m_keymap.load(shortcutsFilePath(), error)) {
+            wxMessageBox(wxT("Some keyboard shortcuts couldn't be read:\n\n") + error, APP_NAME, wxOK | wxICON_WARNING);
+        }
 
-        // Zoom shortcuts go in the accelerator table below: wx 2.8 can't parse "Ctrl++" in labels
-        wxMenu* view = new wxMenu;
-        view->Append(ID_ZOOM_IN, wxT("Zoom &In"), wxT("Zoom in (Ctrl+=)"));
-        view->Append(ID_ZOOM_OUT, wxT("Zoom &Out"), wxT("Zoom out (Ctrl+-)"));
-        view->Append(ID_ZOOM_100, wxT("&Actual Size"), wxT("Zoom to 100% (Ctrl+0)"));
-        view->AppendSeparator();
-        view->Append(ID_FIT_WIDTH, wxT("Page &Width"), wxT("Fit the page width to the window"));
-        view->Append(ID_FIT_PAGE, wxT("&Whole Page"), wxT("Fit the whole page in the window"));
-
-        // Up/Down arrows are handled by the score view (they scroll when nothing is selected)
-        wxMenu* edit = new wxMenu;
-        edit->Append(wxID_UNDO, wxT("&Undo\tCtrl+Z"), wxT("Undo the last change"));
-        edit->Append(wxID_REDO, wxT("&Redo\tCtrl+Y"), wxT("Redo the change undone last"));
-        edit->AppendSeparator();
-        edit->Append(ID_PITCH_UP, wxT("Pitch &Up"), wxT("Raise the selected note a semitone (Up arrow)"));
-        edit->Append(ID_PITCH_DOWN, wxT("Pitch &Down"), wxT("Lower the selected note a semitone (Down arrow)"));
-
-        wxMenu* help = new wxMenu;
-        help->Append(wxID_ABOUT, wxT("&About ") + APP_NAME);
-
-        wxMenuBar* bar = new wxMenuBar;
-        bar->Append(file, wxT("&File"));
-        bar->Append(edit, wxT("&Edit"));
-        bar->Append(view, wxT("&View"));
-        bar->Append(help, wxT("&Help"));
-        SetMenuBar(bar);
-
-        wxAcceleratorEntry accels[] = {
-            wxAcceleratorEntry(wxACCEL_CTRL, '=', ID_ZOOM_IN),
-            wxAcceleratorEntry(wxACCEL_CTRL, '+', ID_ZOOM_IN),
-            wxAcceleratorEntry(wxACCEL_CTRL, WXK_NUMPAD_ADD, ID_ZOOM_IN),
-            wxAcceleratorEntry(wxACCEL_CTRL, '-', ID_ZOOM_OUT),
-            wxAcceleratorEntry(wxACCEL_CTRL, WXK_NUMPAD_SUBTRACT, ID_ZOOM_OUT),
-            wxAcceleratorEntry(wxACCEL_CTRL, '0', ID_ZOOM_100),
-        };
-        SetAcceleratorTable(wxAcceleratorTable(sizeof(accels) / sizeof(accels[0]), accels));
+        buildMenus();
 
         wxToolBar* tb = CreateToolBar(wxTB_HORIZONTAL | wxTB_FLAT);
-        tb->AddTool(wxID_OPEN, wxT("Open"), wxArtProvider::GetBitmap(wxART_FILE_OPEN, wxART_TOOLBAR), wxT("Open score"));
-        tb->AddTool(wxID_SAVE, wxT("Save"), wxArtProvider::GetBitmap(wxART_FILE_SAVE, wxART_TOOLBAR), wxT("Save score"));
+        tb->AddTool(action("open").menuId, wxT("Open"), wxArtProvider::GetBitmap(wxART_FILE_OPEN, wxART_TOOLBAR), wxT("Open score"));
+        tb->AddTool(action("save").menuId, wxT("Save"), wxArtProvider::GetBitmap(wxART_FILE_SAVE, wxART_TOOLBAR), wxT("Save score"));
         tb->AddSeparator();
-        tb->AddTool(wxID_UNDO, wxT("Undo"), wxArtProvider::GetBitmap(wxART_UNDO, wxART_TOOLBAR), wxT("Undo"));
-        tb->AddTool(wxID_REDO, wxT("Redo"), wxArtProvider::GetBitmap(wxART_REDO, wxART_TOOLBAR), wxT("Redo"));
+        tb->AddTool(action("undo").menuId, wxT("Undo"), wxArtProvider::GetBitmap(wxART_UNDO, wxART_TOOLBAR), wxT("Undo"));
+        tb->AddTool(action("redo").menuId, wxT("Redo"), wxArtProvider::GetBitmap(wxART_REDO, wxART_TOOLBAR), wxT("Redo"));
         tb->AddSeparator();
         m_zoomCombo = new wxComboBox(tb, ID_ZOOM_COMBO, wxEmptyString, wxDefaultPosition, wxSize(110, -1),
                                      0, NULL, wxCB_DROPDOWN | wxTE_PROCESS_ENTER);
@@ -537,7 +556,9 @@ public:
 
         m_canvas = new ScoreCanvas(this);
         m_canvas->onViewChanged = [this]() { updateStatus(); };
+        m_canvas->onShortcut = [this](const wxString& s) { return runShortcut(s); };
         updateStatus();
+        m_canvas->SetFocus();
     }
 
     bool openFile(const wxString& path)
@@ -561,10 +582,306 @@ public:
         m_lastDir = wxFileName(path).GetPath();
         m_canvas->setDocument(m_doc.get());
         updateTitle();
+        m_canvas->SetFocus();
         return true;
     }
 
 private:
+    // --- Actions ------------------------------------------------------------------
+
+    //! All commands: menus, toolbar and keyboard shortcuts are made from this list.
+    //! The defaults are MuseScore's, except tie (T) and accidentals (+ - =).
+    void buildActions()
+    {
+        auto add = [this](const char* id, const wxString& category, const wxString& label, const wxString& help,
+                          const wxString& defaults, std::function<void()> run, std::function<bool()> enabled = nullptr,
+                          bool inMenu = true) {
+            Action a;
+            a.id = id;
+            a.category = category;
+            a.label = label;
+            a.help = help;
+            a.defaults = defaults;
+            a.run = std::move(run);
+            a.enabled = std::move(enabled);
+            a.inMenu = inMenu;
+            m_actions.push_back(a);
+        };
+        auto hasScore = [this]() { return m_doc != nullptr; };
+        // A score command: enabled when it applies, e.g. something is selected
+        auto cmd = [this, &add](const char* id, const wxString& category, const wxString& label, const wxString& help,
+                                const wxString& defaults, noqt::Command c, bool inMenu = true) {
+            add(id, category, label, help, defaults,
+                [this, c]() { execute(c); },
+                [this, c]() { return m_doc && m_doc->canExecute(c); }, inMenu);
+        };
+
+        add("open", wxT("File"), wxT("&Open..."), wxT("Open a score"), wxT("Ctrl+O"), [this]() { onOpen(); });
+        add("save", wxT("File"), wxT("&Save"), wxT("Save the score"), wxT("Ctrl+S"), [this]() { save(); }, hasScore);
+        add("save-as", wxT("File"), wxT("Save &As..."), wxT("Save the score under a new name"), wxT("Ctrl+Shift+S"),
+            [this]() { saveAs(); }, hasScore);
+        add("close", wxT("File"), wxT("&Close"), wxT("Close the score"), wxT("Ctrl+W"), [this]() { onCloseScore(); }, hasScore);
+        add("quit", wxT("File"), wxT("E&xit"), wxT("Quit ") + APP_NAME, wxT("Ctrl+Q"), [this]() { Close(false); });
+
+        add("undo", wxT("Edit"), wxT("&Undo"), wxT("Undo the last change"), wxT("Ctrl+Z"), [this]() { undoRedo(true); },
+            [this]() { return m_doc && m_doc->canUndo(); });
+        add("redo", wxT("Edit"), wxT("&Redo"), wxT("Redo the change undone last"), wxT("Ctrl+Y; Ctrl+Shift+Z"),
+            [this]() { undoRedo(false); }, [this]() { return m_doc && m_doc->canRedo(); });
+        cmd("delete", wxT("Edit"), wxT("&Delete"), wxT("Delete the selection (notes become rests)"), wxT("Delete; Backspace"),
+            noqt::Command::Delete);
+        add("keyboard-shortcuts", wxT("Edit"), wxT("&Keyboard Shortcuts..."), wxT("Change the keyboard shortcuts"), wxT(""),
+            [this]() { editShortcuts(); });
+
+        add("zoom-in", wxT("View"), wxT("Zoom &In"), wxT("Zoom in"), wxT("Ctrl+=; Ctrl++"), [this]() { stepZoom(+1); });
+        add("zoom-out", wxT("View"), wxT("Zoom &Out"), wxT("Zoom out"), wxT("Ctrl+-"), [this]() { stepZoom(-1); });
+        add("zoom-100", wxT("View"), wxT("&Actual Size"), wxT("Zoom to 100%"), wxT("Ctrl+0"), [this]() { m_canvas->setZoom(1.0); });
+        add("fit-width", wxT("View"), wxT("Page &Width"), wxT("Fit the page width to the window"), wxT(""),
+            [this]() { m_canvas->setZoom(0, ScoreCanvas::Fit::Width); });
+        add("fit-page", wxT("View"), wxT("&Whole Page"), wxT("Fit the whole page in the window"), wxT(""),
+            [this]() { m_canvas->setZoom(0, ScoreCanvas::Fit::Page); });
+
+        cmd("next-chord", wxT("Selection"), wxT("&Next Chord"), wxT("Select the next note or rest"), wxT("Right"),
+            noqt::Command::NextChord);
+        cmd("prev-chord", wxT("Selection"), wxT("&Previous Chord"), wxT("Select the previous note or rest"), wxT("Left"),
+            noqt::Command::PrevChord);
+        cmd("next-measure", wxT("Selection"), wxT("Next &Measure"), wxT("Go to the next measure"), wxT("Ctrl+Right"),
+            noqt::Command::NextMeasure);
+        cmd("prev-measure", wxT("Selection"), wxT("Previous M&easure"), wxT("Go to the previous measure"), wxT("Ctrl+Left"),
+            noqt::Command::PrevMeasure);
+        cmd("up-chord", wxT("Selection"), wxT("Note &Above"), wxT("Select the note above in the chord"), wxT("Alt+Up"),
+            noqt::Command::UpInChord);
+        cmd("down-chord", wxT("Selection"), wxT("Note &Below"), wxT("Select the note below in the chord"), wxT("Alt+Down"),
+            noqt::Command::DownInChord);
+        cmd("next-staff", wxT("Selection"), wxT("Next &Staff"), wxT("Go to the staff below"), wxT("Alt+Shift+Down"),
+            noqt::Command::NextStaff);
+        cmd("prev-staff", wxT("Selection"), wxT("Previous S&taff"), wxT("Go to the staff above"), wxT("Alt+Shift+Up"),
+            noqt::Command::PrevStaff);
+        cmd("extend-next-chord", wxT("Selection"), wxT("Extend to Next Chord"), wxT("Add the next chord to the selection"),
+            wxT("Shift+Right"), noqt::Command::ExtendNextChord);
+        cmd("extend-prev-chord", wxT("Selection"), wxT("Extend to Previous Chord"), wxT("Add the previous chord to the selection"),
+            wxT("Shift+Left"), noqt::Command::ExtendPrevChord);
+        cmd("extend-next-measure", wxT("Selection"), wxT("Extend to Next Measure"), wxT("Extend the selection to the next measure"),
+            wxT("Ctrl+Shift+Right"), noqt::Command::ExtendNextMeasure);
+        cmd("extend-prev-measure", wxT("Selection"), wxT("Extend to Previous Measure"),
+            wxT("Extend the selection to the previous measure"), wxT("Ctrl+Shift+Left"), noqt::Command::ExtendPrevMeasure);
+        cmd("escape", wxT("Selection"), wxT("&Clear Selection / Leave Note Input"),
+            wxT("Leave note input, or clear the selection"), wxT("Escape"), noqt::Command::Escape);
+
+        cmd("note-input", wxT("Notes"), wxT("&Note Input"), wxT("Start or stop entering notes"), wxT("N"),
+            noqt::Command::ToggleNoteInput);
+        cmd("pitch-up", wxT("Notes"), wxT("Pitch &Up"), wxT("Raise the selected notes a semitone"), wxT("Up"),
+            noqt::Command::PitchUp);
+        cmd("pitch-down", wxT("Notes"), wxT("Pitch &Down"), wxT("Lower the selected notes a semitone"), wxT("Down"),
+            noqt::Command::PitchDown);
+        cmd("octave-up", wxT("Notes"), wxT("&Octave Up"), wxT("Raise the selected notes an octave"), wxT("Ctrl+Up"),
+            noqt::Command::OctaveUp);
+        cmd("octave-down", wxT("Notes"), wxT("Octave Do&wn"), wxT("Lower the selected notes an octave"), wxT("Ctrl+Down"),
+            noqt::Command::OctaveDown);
+        cmd("sharp", wxT("Notes"), wxT("&Sharp"), wxT("Sharp: the selected notes, or the next note entered"), wxT("+"),
+            noqt::Command::Sharp);
+        cmd("flat", wxT("Notes"), wxT("&Flat"), wxT("Flat: the selected notes, or the next note entered"), wxT("-"),
+            noqt::Command::Flat);
+        cmd("natural", wxT("Notes"), wxT("N&atural"), wxT("Natural: the selected notes, or the next note entered"), wxT("="),
+            noqt::Command::Natural);
+        cmd("tie", wxT("Notes"), wxT("&Tie"), wxT("Tie the selected note to the next"), wxT("T"), noqt::Command::Tie);
+        cmd("dot", wxT("Notes"), wxT("Augmentation D&ot"), wxT("Toggle the augmentation dot"), wxT("."), noqt::Command::Dot);
+        cmd("rest", wxT("Notes"), wxT("&Rest"), wxT("Enter a rest (outside note input: selection to rests)"), wxT("0"),
+            noqt::Command::Rest);
+
+        cmd("duration-64", wxT("Notes/Duration"), wxT("&64th"), wxT("64th note"), wxT("1"), noqt::Command::Duration64);
+        cmd("duration-32", wxT("Notes/Duration"), wxT("&32nd"), wxT("32nd note"), wxT("2"), noqt::Command::Duration32);
+        cmd("duration-16", wxT("Notes/Duration"), wxT("&16th"), wxT("16th note"), wxT("3"), noqt::Command::Duration16);
+        cmd("duration-8", wxT("Notes/Duration"), wxT("&Eighth"), wxT("Eighth note"), wxT("4"), noqt::Command::Duration8);
+        cmd("duration-4", wxT("Notes/Duration"), wxT("&Quarter"), wxT("Quarter note"), wxT("5"), noqt::Command::Duration4);
+        cmd("duration-2", wxT("Notes/Duration"), wxT("&Half"), wxT("Half note"), wxT("6"), noqt::Command::Duration2);
+        cmd("duration-1", wxT("Notes/Duration"), wxT("&Whole"), wxT("Whole note"), wxT("7"), noqt::Command::Duration1);
+        cmd("duration-breve", wxT("Notes/Duration"), wxT("&Breve"), wxT("Breve"), wxT("8"), noqt::Command::DurationBreve);
+
+        cmd("voice-1", wxT("Notes/Voice"), wxT("Voice &1"), wxT("Voice 1 (soprano, tenor)"), wxT("Ctrl+Alt+1"), noqt::Command::Voice1);
+        cmd("voice-2", wxT("Notes/Voice"), wxT("Voice &2"), wxT("Voice 2 (alto, bass)"), wxT("Ctrl+Alt+2"), noqt::Command::Voice2);
+        cmd("voice-3", wxT("Notes/Voice"), wxT("Voice &3"), wxT("Voice 3"), wxT("Ctrl+Alt+3"), noqt::Command::Voice3);
+        cmd("voice-4", wxT("Notes/Voice"), wxT("Voice &4"), wxT("Voice 4"), wxT("Ctrl+Alt+4"), noqt::Command::Voice4);
+
+        // Note letters are keys only (not in the menus)
+        static const char* const NOTE_IDS[] = { "note-c", "note-d", "note-e", "note-f", "note-g", "note-a", "note-b" };
+        static const char* const CHORD_IDS[] = { "chord-c", "chord-d", "chord-e", "chord-f", "chord-g", "chord-a", "chord-b" };
+        static const wxChar* const NAMES[] = { wxT("C"), wxT("D"), wxT("E"), wxT("F"), wxT("G"), wxT("A"), wxT("B") };
+        for (int i = 0; i < 7; ++i) {
+            cmd(NOTE_IDS[i], wxT("Note Input"), wxString(wxT("Enter ")) + NAMES[i], wxString(wxT("Enter the note ")) + NAMES[i],
+                NAMES[i], static_cast<noqt::Command>(static_cast<int>(noqt::Command::NoteC) + i), false);
+        }
+        for (int i = 0; i < 7; ++i) {
+            cmd(CHORD_IDS[i], wxT("Note Input"), wxString(wxT("Add ")) + NAMES[i] + wxT(" to Chord"),
+                wxString(wxT("Add the note ")) + NAMES[i] + wxT(" to the chord"), wxString(wxT("Shift+")) + NAMES[i],
+                static_cast<noqt::Command>(static_cast<int>(noqt::Command::ChordC) + i), false);
+        }
+
+        add("about", wxT("Help"), wxT("&About ") + APP_NAME, wxT("About ") + APP_NAME, wxT(""), [this]() { onAbout(); });
+
+        for (size_t i = 0; i < m_actions.size(); ++i) {
+            m_actions[i].menuId = ID_ACTION_FIRST + static_cast<int>(i);
+        }
+    }
+
+    Action& action(const std::string& id)
+    {
+        for (Action& a : m_actions) {
+            if (a.id == id) {
+                return a;
+            }
+        }
+        static Action none;
+        return none;
+    }
+
+    //! The help text of a menu item: the action's help and its shortcuts
+    wxString helpText(const Action& a) const
+    {
+        const wxString keys = shortcuts::join(m_keymap.shortcutsFor(a.id));
+        return keys.empty() ? a.help : a.help + wxT("    [") + keys + wxT("]");
+    }
+
+    void buildMenus()
+    {
+        std::map<wxString, wxMenu*> menus;
+        for (const wxChar* name : MENU_ORDER) {
+            menus[name] = new wxMenu;
+        }
+        std::map<wxString, wxMenu*> submenus;
+        for (const Action& a : m_actions) {
+            if (!a.inMenu) {
+                continue;
+            }
+            wxMenu* menu = nullptr;
+            const wxString top = a.category.BeforeFirst(wxT('/'));
+            if (a.category.Find(wxT('/')) != wxNOT_FOUND) {
+                wxMenu*& sub = submenus[a.category];
+                if (!sub) {
+                    sub = new wxMenu;
+                    menus[top]->AppendSeparator();
+                    menus[top]->Append(wxID_ANY, a.category.AfterFirst(wxT('/')), sub);
+                }
+                menu = sub;
+            } else {
+                menu = menus[top];
+                // separators: before the shortcuts item, and between groups of the Notes menu
+                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "fit-width" || a.id == "pitch-up"
+                     || a.id == "sharp" || a.id == "escape" || a.id == "extend-next-chord")
+                    && menu->GetMenuItemCount() > 0) {
+                    menu->AppendSeparator();
+                }
+            }
+            menu->Append(a.menuId, a.label, helpText(a));
+        }
+        wxMenuBar* bar = new wxMenuBar;
+        for (const wxChar* name : MENU_ORDER) {
+            bar->Append(menus[name], wxString(wxT("&")) + name);
+        }
+        SetMenuBar(bar);
+    }
+
+    //! After the shortcuts changed
+    void updateMenuHelp()
+    {
+        for (const Action& a : m_actions) {
+            if (a.inMenu) {
+                GetMenuBar()->SetHelpString(a.menuId, helpText(a));
+            }
+        }
+    }
+
+    bool runShortcut(const wxString& shortcut)
+    {
+        const std::string id = m_keymap.actionFor(shortcut);
+        if (id.empty()) {
+            return false;
+        }
+        Action& a = action(id);
+        if (!a.run || (a.enabled && !a.enabled())) {
+            return false;
+        }
+        a.run();
+        return true;
+    }
+
+    void OnAction(wxCommandEvent& event)
+    {
+        const int i = event.GetId() - ID_ACTION_FIRST;
+        if (i >= 0 && i < static_cast<int>(m_actions.size())) {
+            Action& a = m_actions[static_cast<size_t>(i)];
+            if (a.run && (!a.enabled || a.enabled())) {
+                a.run();
+            }
+        }
+    }
+
+    void OnUpdateAction(wxUpdateUIEvent& event)
+    {
+        const int i = event.GetId() - ID_ACTION_FIRST;
+        if (i >= 0 && i < static_cast<int>(m_actions.size())) {
+            const Action& a = m_actions[static_cast<size_t>(i)];
+            event.Enable(!a.enabled || a.enabled());
+        }
+    }
+
+    void editShortcuts()
+    {
+        ShortcutsDialog dlg(this, m_actions, m_keymap, shortcutsFilePath());
+        if (dlg.ShowModal() != wxID_OK) {
+            return;
+        }
+        m_keymap = dlg.keymap();
+        wxString error;
+        if (!m_keymap.save(shortcutsFilePath(), m_actions, error)) {
+            wxMessageBox(error, APP_NAME, wxOK | wxICON_ERROR, this);
+        }
+        updateMenuHelp();
+        m_canvas->SetFocus();
+    }
+
+    // --- Score commands -----------------------------------------------------------
+
+    void execute(noqt::Command command)
+    {
+        if (!m_doc) {
+            return;
+        }
+        const size_t revision = m_doc->revision();
+        m_doc->execute(command);
+        afterChange(m_doc->revision() != revision);
+    }
+
+    void undoRedo(bool undo)
+    {
+        if (m_doc && (undo ? m_doc->undo() : m_doc->redo())) {
+            afterChange(true);
+        }
+    }
+
+    //! After a command: render again if the score changed, keep the selection or
+    //! the note input position in view
+    void afterChange(bool scoreChanged)
+    {
+        if (scoreChanged) {
+            m_canvas->documentChanged();
+        } else {
+            m_canvas->Refresh();
+        }
+        const noqt::InputCursor cursor = m_doc->inputCursor();
+        if (cursor.visible) {
+            m_canvas->showRect(cursor.rect);
+        } else {
+            const std::vector<noqt::PageRect> rects = m_doc->selectionRects();
+            if (!rects.empty()) {
+                m_canvas->showRect(rects.back());
+            }
+        }
+        updateTitle();
+        updateStatus();
+    }
+
+    // --- File ---------------------------------------------------------------------
+
     void updateTitle()
     {
         if (!m_doc) {
@@ -576,14 +893,6 @@ private:
             title = wxFileName(m_path).GetName();
         }
         SetTitle((m_doc->isModified() ? wxT("*") : wxT("")) + title + wxT(" - ") + APP_NAME);
-    }
-
-    //! After any change to the score
-    void documentChanged()
-    {
-        m_canvas->documentChanged();
-        updateTitle();
-        updateStatus();
     }
 
     bool saveTo(const wxString& path)
@@ -644,12 +953,57 @@ private:
         return answer == wxNO;
     }
 
+    void onOpen()
+    {
+        if (!confirmDiscard()) {
+            return;
+        }
+        wxFileDialog dlg(this, wxT("Open Score"), m_lastDir, wxEmptyString,
+                         wxT("MuseScore files (*.mscz;*.mscx)|*.mscz;*.mscx|All files (*.*)|*.*"),
+                         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        if (dlg.ShowModal() == wxID_OK) {
+            openFile(dlg.GetPath());
+        }
+    }
+
+    void onCloseScore()
+    {
+        if (!confirmDiscard()) {
+            return;
+        }
+        m_canvas->setDocument(nullptr);
+        m_doc.reset();
+        m_path.clear();
+        updateTitle();
+        updateStatus();
+    }
+
+    void OnCloseWindow(wxCloseEvent& event)
+    {
+        if (event.CanVeto() && !confirmDiscard()) {
+            event.Veto();
+            return;
+        }
+        Destroy();
+    }
+
+    void onAbout()
+    {
+        wxMessageBox(APP_NAME + wxT("\n\nMuseScore's engraving engine, without Qt.\n")
+                     + wxT("Rendering: FreeType\nInterface: ") + wxString(wxVERSION_STRING),
+                     wxT("About ") + APP_NAME, wxOK | wxICON_INFORMATION, this);
+    }
+
+    // --- View ---------------------------------------------------------------------
+
     void updateStatus()
     {
         if (m_doc) {
             const int page = m_canvas->visiblePage();
             wxString first = wxString::Format(wxT("Page %d of %d"), page + 1, static_cast<int>(m_doc->pageCount()));
-            if (m_doc->hasSelection()) {
+            if (m_doc->isNoteInputMode()) {
+                first += wxT("    Note input: ") + fromUtf8(m_doc->inputStateDescription());
+            } else if (m_doc->hasSelection()) {
                 first += wxT("    Selected: ") + fromUtf8(m_doc->selectionDescription());
             }
             SetStatusText(first, 0);
@@ -715,119 +1069,24 @@ private:
         }
     }
 
-    void OnOpen(wxCommandEvent&)
-    {
-        if (!confirmDiscard()) {
-            return;
-        }
-        wxFileDialog dlg(this, wxT("Open Score"), m_lastDir, wxEmptyString,
-                         wxT("MuseScore files (*.mscz;*.mscx)|*.mscz;*.mscx|All files (*.*)|*.*"),
-                         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-        if (dlg.ShowModal() == wxID_OK) {
-            openFile(dlg.GetPath());
-        }
-    }
-
-    void OnCloseScore(wxCommandEvent&)
-    {
-        if (!confirmDiscard()) {
-            return;
-        }
-        m_canvas->setDocument(nullptr);
-        m_doc.reset();
-        m_path.clear();
-        updateTitle();
-        updateStatus();
-    }
-
-    void OnCloseWindow(wxCloseEvent& event)
-    {
-        if (event.CanVeto() && !confirmDiscard()) {
-            event.Veto();
-            return;
-        }
-        Destroy();
-    }
-
-    void OnSave(wxCommandEvent&) { save(); }
-    void OnSaveAs(wxCommandEvent&) { saveAs(); }
-
-    void OnUndo(wxCommandEvent&)
-    {
-        if (m_doc && m_doc->undo()) {
-            documentChanged();
-        }
-    }
-
-    void OnRedo(wxCommandEvent&)
-    {
-        if (m_doc && m_doc->redo()) {
-            documentChanged();
-        }
-    }
-
-    void OnPitch(wxCommandEvent& event)
-    {
-        const noqt::EditCommand command = event.GetId() == ID_PITCH_UP ? noqt::EditCommand::PitchUp : noqt::EditCommand::PitchDown;
-        if (m_doc && m_doc->apply(command)) {
-            documentChanged();
-        }
-    }
-
-    void OnUpdateHasScore(wxUpdateUIEvent& event) { event.Enable(m_doc != nullptr); }
-    void OnUpdateUndo(wxUpdateUIEvent& event) { event.Enable(m_doc && m_doc->canUndo()); }
-    void OnUpdateRedo(wxUpdateUIEvent& event) { event.Enable(m_doc && m_doc->canRedo()); }
-    void OnUpdatePitch(wxUpdateUIEvent& event) { event.Enable(m_doc && m_doc->hasSelection()); }
-
-    void OnExit(wxCommandEvent&) { Close(false); }
-    void OnZoomIn(wxCommandEvent&) { stepZoom(+1); }
-    void OnZoomOut(wxCommandEvent&) { stepZoom(-1); }
-    void OnZoom100(wxCommandEvent&) { m_canvas->setZoom(1.0); }
-    void OnFitWidth(wxCommandEvent&) { m_canvas->setZoom(0, ScoreCanvas::Fit::Width); }
-    void OnFitPage(wxCommandEvent&) { m_canvas->setZoom(0, ScoreCanvas::Fit::Page); }
     void OnZoomSelected(wxCommandEvent& e) { applyZoomText(e.GetString()); m_canvas->SetFocus(); }
     void OnZoomEntered(wxCommandEvent&) { applyZoomText(m_zoomCombo->GetValue()); m_canvas->SetFocus(); }
-
-    void OnAbout(wxCommandEvent&)
-    {
-        wxMessageBox(APP_NAME + wxT("\n\nMuseScore's engraving engine, without Qt.\n")
-                     + wxT("Rendering: FreeType\nInterface: ") + wxString(wxVERSION_STRING),
-                     wxT("About ") + APP_NAME, wxOK | wxICON_INFORMATION, this);
-    }
 
     ScoreCanvas* m_canvas = nullptr;
     wxComboBox* m_zoomCombo = nullptr;
     std::unique_ptr<noqt::Document> m_doc;
     wxString m_path;
     wxString m_lastDir;
+    std::vector<Action> m_actions;
+    Keymap m_keymap;
 
     DECLARE_EVENT_TABLE()
 };
 
 BEGIN_EVENT_TABLE(MainFrame, wxFrame)
-    EVT_MENU(wxID_OPEN, MainFrame::OnOpen)
-    EVT_MENU(wxID_SAVE, MainFrame::OnSave)
-    EVT_MENU(wxID_SAVEAS, MainFrame::OnSaveAs)
-    EVT_MENU(wxID_CLOSE, MainFrame::OnCloseScore)
+    EVT_MENU_RANGE(ID_ACTION_FIRST, ID_ACTION_LAST, MainFrame::OnAction)
+    EVT_UPDATE_UI_RANGE(ID_ACTION_FIRST, ID_ACTION_LAST, MainFrame::OnUpdateAction)
     EVT_CLOSE(MainFrame::OnCloseWindow)
-    EVT_MENU(wxID_UNDO, MainFrame::OnUndo)
-    EVT_MENU(wxID_REDO, MainFrame::OnRedo)
-    EVT_MENU(ID_PITCH_UP, MainFrame::OnPitch)
-    EVT_MENU(ID_PITCH_DOWN, MainFrame::OnPitch)
-    EVT_UPDATE_UI(wxID_SAVE, MainFrame::OnUpdateHasScore)
-    EVT_UPDATE_UI(wxID_SAVEAS, MainFrame::OnUpdateHasScore)
-    EVT_UPDATE_UI(wxID_CLOSE, MainFrame::OnUpdateHasScore)
-    EVT_UPDATE_UI(wxID_UNDO, MainFrame::OnUpdateUndo)
-    EVT_UPDATE_UI(wxID_REDO, MainFrame::OnUpdateRedo)
-    EVT_UPDATE_UI(ID_PITCH_UP, MainFrame::OnUpdatePitch)
-    EVT_UPDATE_UI(ID_PITCH_DOWN, MainFrame::OnUpdatePitch)
-    EVT_MENU(wxID_EXIT, MainFrame::OnExit)
-    EVT_MENU(ID_ZOOM_IN, MainFrame::OnZoomIn)
-    EVT_MENU(ID_ZOOM_OUT, MainFrame::OnZoomOut)
-    EVT_MENU(ID_ZOOM_100, MainFrame::OnZoom100)
-    EVT_MENU(ID_FIT_WIDTH, MainFrame::OnFitWidth)
-    EVT_MENU(ID_FIT_PAGE, MainFrame::OnFitPage)
-    EVT_MENU(wxID_ABOUT, MainFrame::OnAbout)
     EVT_COMBOBOX(ID_ZOOM_COMBO, MainFrame::OnZoomSelected)
     EVT_TEXT_ENTER(ID_ZOOM_COMBO, MainFrame::OnZoomEntered)
 END_EVENT_TABLE()
@@ -839,6 +1098,9 @@ class HymnViewerApp : public wxApp
 public:
     bool OnInit() override
     {
+        // The keyboard shortcuts file goes in this app's user data folder
+        SetAppName(wxT("HymnViewer"));
+
         noqt::EngineOptions options;
         std::vector<noqt::FontSubstitute>& substitutes = options.substitutes;
         wxString file;

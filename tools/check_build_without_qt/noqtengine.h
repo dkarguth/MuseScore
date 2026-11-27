@@ -74,9 +74,37 @@ struct PageRect {
     double height = 0.0;
 };
 
-enum class EditCommand {
-    PitchUp,   // chromatic, like the Up arrow in MuseScore
-    PitchDown,
+//! Editing commands, as in MuseScore (the UI decides which keys run them)
+enum class Command {
+    // Selection
+    NextChord, PrevChord, NextMeasure, PrevMeasure,   // move the selection (and note input position)
+    UpInChord, DownInChord,                           // note above/below in the chord
+    NextStaff, PrevStaff,
+    ExtendNextChord, ExtendPrevChord, ExtendNextMeasure, ExtendPrevMeasure, // range selection
+    Escape,                                           // leave note input, else clear the selection
+
+    // Changing the selection (also in note input: the note just entered)
+    PitchUp, PitchDown, OctaveUp, OctaveDown,         // chromatic
+    Delete,                                           // notes become rests
+    Sharp, Flat, Natural,                             // toggles; in note input, for the next note
+    Tie, Dot,
+    Voice1, Voice2, Voice3, Voice4,                   // move the selection / note input to a voice
+
+    // Durations: the selection, or the next note in note input
+    Duration64, Duration32, Duration16, Duration8, Duration4, Duration2, Duration1, DurationBreve,
+
+    // Note input
+    ToggleNoteInput,
+    NoteC, NoteD, NoteE, NoteF, NoteG, NoteA, NoteB,  // enter a note (starts note input if needed)
+    ChordC, ChordD, ChordE, ChordF, ChordG, ChordA, ChordB, // add the note to the current chord
+    Rest,                                             // enter a rest (outside note input: selection to rests)
+};
+
+//! Where the next note goes in note input, drawn by the UI
+struct InputCursor {
+    bool visible = false;
+    PageRect rect;
+    int voice = 0;   // 0-3
 };
 
 //! A loaded, laid-out score
@@ -102,8 +130,18 @@ public:
     std::vector<PageRect> selectionRects() const;
     std::string selectionDescription() const;
 
-    //! Applies an edit to the selection as one undoable step; false if nothing changed
-    bool apply(EditCommand command);
+    //! Runs a command; false if it doesn't apply now (e.g. nothing selected), so the
+    //! UI can use the key for something else (like scrolling)
+    bool execute(Command command);
+    bool canExecute(Command command) const;
+
+    bool isNoteInputMode() const;
+    InputCursor inputCursor() const;
+    //! e.g. "Quarter, voice 1, sharp"
+    std::string inputStateDescription() const;
+
+    //! Changes whenever the score changed and the pages were painted again
+    size_t revision() const;
     bool canUndo() const;
     bool canRedo() const;
     bool undo();

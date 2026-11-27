@@ -44,6 +44,11 @@
 #include "engraving/compat/scoreaccess.h"
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/note.h"
+#include "engraving/dom/chord.h"
+#include "engraving/dom/input.h"
+#include "engraving/dom/measure.h"
+#include "engraving/dom/segment.h"
+#include "engraving/dom/staff.h"
 #include "engraving/editing/undo.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/page.h"
@@ -285,6 +290,7 @@ struct noqt::Document::Impl {
     std::vector<std::shared_ptr<DrawData> > pages; // recorded drawing, one per page
     mutable std::unique_ptr<PageRasterizer> rasterizer;
     size_t savedUndoIndex = 0; // undo stack position when opened or last saved
+    size_t revision = 0;       // counts repaint()s
 
     ~Impl() { delete score; }
 
@@ -293,6 +299,7 @@ struct noqt::Document::Impl {
     void repaint()
     {
         pages.clear();
+        ++revision;
         for (size_t pi = 0; pi < score->pages().size(); ++pi) {
             auto provider = std::make_shared<BufferedPaintProvider>();
             {
@@ -483,6 +490,9 @@ bool noqt::Document::selectAt(size_t pageIdx, double x, double y)
         return false;
     }
     score->select(best, SelectType::SINGLE, best->staffIdx());
+    if (!score->inputState().noteEntryMode()) {
+        score->inputState().update(score->selection()); // as the app on selection changes
+    }
     return true;
 }
 
@@ -526,27 +536,318 @@ std::string noqt::Document::selectionDescription() const
     return d;
 }
 
-bool noqt::Document::apply(EditCommand command)
+namespace {
+bool isNoteCommand(noqt::Command c)
 {
-    MasterScore* score = m->score;
-    if (!hasSelection()) {
-        return false;
+    return c >= noqt::Command::NoteC && c <= noqt::Command::NoteB;
+}
+
+bool isChordCommand(noqt::Command c)
+{
+    return c >= noqt::Command::ChordC && c <= noqt::Command::ChordB;
+}
+
+bool isDurationCommand(noqt::Command c)
+{
+    return c >= noqt::Command::Duration64 && c <= noqt::Command::DurationBreve;
+}
+
+bool isVoiceCommand(noqt::Command c)
+{
+    return c >= noqt::Command::Voice1 && c <= noqt::Command::Voice4;
+}
+
+Pad durationPad(noqt::Command c)
+{
+    switch (c) {
+    case noqt::Command::Duration64: return Pad::NOTE64;
+    case noqt::Command::Duration32: return Pad::NOTE32;
+    case noqt::Command::Duration16: return Pad::NOTE16;
+    case noqt::Command::Duration8: return Pad::NOTE8;
+    case noqt::Command::Duration4: return Pad::NOTE4;
+    case noqt::Command::Duration2: return Pad::NOTE2;
+    case noqt::Command::Duration1: return Pad::NOTE1;
+    default: break;
     }
-    const size_t before = score->undoStack()->currentIndex();
+    return Pad::NOTE0; // breve
+}
+
+//! The note input start position: the selection, else the first note or rest (as
+//! NotationNoteInput::resolveNoteInputStartPosition without a view to look at)
+EngravingItem* inputStartElement(MasterScore* score)
+{
+    EngravingItem* el = score->selection().element();
+    if (!el) {
+        el = score->selection().firstChordRest();
+    }
+    if (!el || (!el->isChordRest() && !el->isNote())) {
+        el = score->searchNote(Fraction(0, 1), 0);
+    }
+    if (el && el->isChord()) {
+        Chord* chord = toChord(el);
+        el = chord->selectedNote() ? chord->selectedNote() : chord->upNote();
+    }
+    return el;
+}
+}
+
+bool noqt::Document::isNoteInputMode() const
+{
+    return m->score->inputState().noteEntryMode();
+}
+
+bool noqt::Document::canExecute(Command command) const
+{
+    const bool active = hasSelection() || isNoteInputMode();
     switch (command) {
-    case EditCommand::PitchUp:
-    case EditCommand::PitchDown:
-        // as NotationInteraction::movePitch
-        score->startCmd(TranslatableString("undoableAction", "Change pitch"));
-        score->upDown(command == EditCommand::PitchUp, UpDownMode::CHROMATIC);
-        score->endCmd();
+    case Command::ToggleNoteInput:
+        return true;
+    case Command::Escape:
+        return active;
+    case Command::ChordC: case Command::ChordD: case Command::ChordE: case Command::ChordF:
+    case Command::ChordG: case Command::ChordA: case Command::ChordB:
+        return isNoteInputMode() || (m->score->selection().element() && m->score->selection().element()->isNote());
+    default:
         break;
     }
-    if (score->undoStack()->currentIndex() == before) {
+    // Letters start note input if needed, from the selection or the start of the score
+    return isNoteCommand(command) || active;
+}
+
+bool noqt::Document::execute(Command command)
+{
+    MasterScore* score = m->score;
+    if (!canExecute(command)) {
         return false;
     }
-    m->repaint();
+    InputState& is = score->inputState();
+    const size_t before = score->undoStack()->currentIndex();
+
+    // As the app: a selection change outside note input sets the input state from it
+    auto selectionChanged = [&]() {
+        if (!is.noteEntryMode()) {
+            is.update(score->selection());
+        }
+    };
+    auto startNoteInput = [&]() {
+        // as NotationNoteInput::startNoteInput, by note name
+        EngravingItem* el = inputStartElement(score);
+        if (!el) {
+            return false;
+        }
+        score->select(el, SelectType::SINGLE, el->staffIdx());
+        is.update(score->selection());
+        const TDuration d(is.duration());
+        if (!d.isValid() || d.isZero() || d.type() == DurationType::V_MEASURE) {
+            is.setDuration(TDuration(DurationType::V_QUARTER));
+        }
+        is.setAccidentalType(AccidentalType::NONE);
+        is.setRest(false);
+        is.setNoteEntryMode(true);
+        is.setNoteEntryMethod(NoteEntryMethod::BY_NOTE_NAME);
+        return true;
+    };
+    auto endNoteInput = [&]() {
+        // as NotationNoteInput::endNoteInput
+        is.setNoteEntryMode(false);
+        is.setSlur(nullptr);
+        is.update(score->selection());
+    };
+    auto undoable = [&](const char* name, const std::function<void()>& edit) {
+        score->startCmd(TranslatableString("undoableAction", name));
+        edit();
+        score->endCmd();
+    };
+
+    switch (command) {
+    case Command::NextChord: score->move(u"next-chord");
+        break;
+    case Command::PrevChord: score->move(u"prev-chord");
+        break;
+    case Command::NextMeasure: score->move(u"next-measure");
+        break;
+    case Command::PrevMeasure: score->move(u"prev-measure");
+        break;
+    case Command::NextStaff: score->move(u"next-track");
+        break;
+    case Command::PrevStaff: score->move(u"prev-track");
+        break;
+    case Command::ExtendNextChord: score->selectMove(u"select-next-chord");
+        break;
+    case Command::ExtendPrevChord: score->selectMove(u"select-prev-chord");
+        break;
+    case Command::ExtendNextMeasure: score->selectMove(u"select-next-measure");
+        break;
+    case Command::ExtendPrevMeasure: score->selectMove(u"select-prev-measure");
+        break;
+    case Command::UpInChord:
+    case Command::DownInChord: {
+        // as NotationInteraction::moveChordNoteSelection
+        EngravingItem* current = score->selection().element();
+        if (!current || !(current->isNote() || current->isRest())) {
+            return false;
+        }
+        EngravingItem* e = command == Command::UpInChord ? score->upAlt(current) : score->downAlt(current);
+        if (!e || e == current) {
+            return false;
+        }
+        score->select(e, SelectType::SINGLE, e->staffIdx());
+        break;
+    }
+    case Command::Escape:
+        if (is.noteEntryMode()) {
+            endNoteInput();
+        } else {
+            score->deselectAll();
+        }
+        break;
+
+    case Command::PitchUp:
+    case Command::PitchDown:
+    case Command::OctaveUp:
+    case Command::OctaveDown: {
+        // as NotationInteraction::movePitch
+        const bool up = command == Command::PitchUp || command == Command::OctaveUp;
+        const bool octave = command == Command::OctaveUp || command == Command::OctaveDown;
+        undoable("Change pitch", [&]() { score->upDown(up, octave ? UpDownMode::OCTAVE : UpDownMode::CHROMATIC); });
+        break;
+    }
+    case Command::Delete:
+        undoable("Delete", [&]() { score->cmdDeleteSelection(); });
+        break;
+    case Command::Sharp:
+    case Command::Flat:
+    case Command::Natural: {
+        const AccidentalType type = command == Command::Sharp ? AccidentalType::SHARP
+                                    : command == Command::Flat ? AccidentalType::FLAT : AccidentalType::NATURAL;
+        undoable("Toggle accidental", [&]() { score->toggleAccidental(type); });
+        break;
+    }
+    case Command::Tie:
+        // both start their own undoable command
+        if (is.noteEntryMode()) {
+            score->cmdAddTie();
+        } else {
+            score->cmdToggleTie();
+        }
+        break;
+    case Command::Dot:
+        undoable("Toggle augmentation dot", [&]() { score->padToggle(Pad::DOT); });
+        break;
+    case Command::Rest:
+        if (is.noteEntryMode()) {
+            score->cmdEnterRest(is.duration()); // starts its own undoable command
+        } else {
+            undoable("Enter rest", [&]() { score->padToggle(Pad::REST); });
+        }
+        break;
+
+    case Command::ToggleNoteInput:
+        if (is.noteEntryMode()) {
+            endNoteInput();
+        } else if (!startNoteInput()) {
+            return false;
+        }
+        break;
+
+    default:
+        if (isDurationCommand(command)) {
+            undoable("Set duration", [&]() { score->padToggle(durationPad(command)); });
+        } else if (isVoiceCommand(command)) {
+            const voice_idx_t voice = static_cast<voice_idx_t>(static_cast<int>(command) - static_cast<int>(Command::Voice1));
+            if (is.noteEntryMode()) {
+                is.setVoice(voice); // as NotationNoteInput::setCurrentVoice
+            } else {
+                undoable("Change voice", [&]() { score->changeSelectedElementsVoice(voice); });
+            }
+        } else if (isNoteCommand(command) || isChordCommand(command)) {
+            // as NotationNoteInput::addNote: steps 0-6 are C-B
+            const bool chord = isChordCommand(command);
+            const int step = static_cast<int>(command) - static_cast<int>(chord ? Command::ChordC : Command::NoteC);
+            if (!is.noteEntryMode() && !startNoteInput()) {
+                return false;
+            }
+            // as NotationActionController::handleNoteAction: the octave follows the previous note
+            // (or, adding to a chord, goes above its top note)
+            NoteInputParams params;
+            if (!score->resolveNoteInputParams(step, chord, params)) {
+                return false;
+            }
+            undoable(chord ? "Add note to chord" : "Enter note", [&]() { score->cmdAddPitch(params, chord, false); });
+        }
+        break;
+    }
+
+    selectionChanged();
+    if (score->undoStack()->currentIndex() != before) {
+        m->repaint();
+    }
     return true;
+}
+
+noqt::InputCursor noqt::Document::inputCursor() const
+{
+    InputCursor cursor;
+    const InputState& is = m->score->inputState();
+    const Segment* seg = is.segment();
+    if (!is.noteEntryMode() || !seg || is.track() == muse::nidx) {
+        return cursor;
+    }
+    const System* system = seg->measure() ? seg->measure()->system() : nullptr;
+    const staff_idx_t staffIdx = track2staff(is.track());
+    if (!system || staffIdx >= system->staves().size()) {
+        return cursor;
+    }
+    const size_t pi = pageIndex(m->score, system->page());
+    if (pi == SIZE_MAX) {
+        return cursor;
+    }
+    // A bar over the staff, a little wider than a notehead, from 2 spaces above to 2 below
+    const double sp = m->score->staff(staffIdx)->spatium(seg->tick());
+    const double staffTop = system->staffYpage(staffIdx); // page coordinates
+    const double staffHeight = m->score->staff(staffIdx)->staffHeight(seg->tick());
+    cursor.visible = true;
+    cursor.voice = static_cast<int>(is.voice());
+    cursor.rect = { pi, seg->pageX() - 0.3 * sp, staffTop - 2.0 * sp, 1.8 * sp, staffHeight + 4.0 * sp };
+    return cursor;
+}
+
+std::string noqt::Document::inputStateDescription() const
+{
+    const InputState& is = m->score->inputState();
+    static const std::map<DurationType, const char*> names = {
+        { DurationType::V_BREVE, "Breve" }, { DurationType::V_WHOLE, "Whole" }, { DurationType::V_HALF, "Half" },
+        { DurationType::V_QUARTER, "Quarter" }, { DurationType::V_EIGHTH, "Eighth" }, { DurationType::V_16TH, "16th" },
+        { DurationType::V_32ND, "32nd" }, { DurationType::V_64TH, "64th" },
+    };
+    const TDuration d = is.duration();
+    auto it = names.find(d.type());
+    std::string s = it != names.end() ? it->second : "Duration";
+    if (d.dots() == 1) {
+        s = "Dotted " + s;
+    } else if (d.dots() > 1) {
+        s = "Double dotted " + s;
+    }
+    s += ", voice " + std::to_string(is.voice() + 1);
+    switch (is.accidentalType()) {
+    case AccidentalType::SHARP: s += ", sharp";
+        break;
+    case AccidentalType::FLAT: s += ", flat";
+        break;
+    case AccidentalType::NATURAL: s += ", natural";
+        break;
+    default:
+        break;
+    }
+    if (is.rest()) {
+        s += ", rest";
+    }
+    return s;
+}
+
+size_t noqt::Document::revision() const
+{
+    return m->revision;
 }
 
 bool noqt::Document::canUndo() const

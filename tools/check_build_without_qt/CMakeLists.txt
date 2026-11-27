@@ -169,7 +169,7 @@ if (WX_CONFIG)
     list(TRANSFORM WX_CXXFLAGS REPLACE "^-I" "-isystem") # no warnings from wx 2.8's own headers
     message(STATUS "hymn_viewer_wx: wxWidgets ${WX_VERSION}")
 
-    add_executable(hymn_viewer_wx wxviewer/hymnviewer.cpp ${WIN2K_COMPAT_SOURCES})
+    add_executable(hymn_viewer_wx wxviewer/hymnviewer.cpp wxviewer/shortcuts.cpp wxviewer/shortcuts.h ${WIN2K_COMPAT_SOURCES})
     target_compile_options(hymn_viewer_wx PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
     if (MINGW)
         # MuseScore builds MinGW code with -mno-ms-bitfields; wx was built with
