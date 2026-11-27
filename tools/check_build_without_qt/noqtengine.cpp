@@ -55,7 +55,6 @@
 #include "engraving/style/defaultstyle.h"
 
 #include "engravingconfigurationstub.h"
-#include "layoutfontprovider.h"
 #include "raster.h"
 #include "stdfilesystem.h"
 #include "svgexport.h"
@@ -226,7 +225,7 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
     auto fontProvider = std::make_shared<FontProvider>(nullptr);
     ioc->registerExport<IFontsDatabase>(MODULE, fontsDatabase);
     ioc->registerExport<IFontsEngine>(MODULE, fontsEngine);
-    ioc->registerExport<IFontProvider>(MODULE, std::make_shared<LayoutFontProvider>(fontProvider));
+    ioc->registerExport<IFontProvider>(MODULE, fontProvider);
     fontsEngine->init();
 
     auto engravingFonts = std::make_shared<EngravingFontsProvider>(nullptr);

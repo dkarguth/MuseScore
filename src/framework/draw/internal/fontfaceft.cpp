@@ -44,15 +44,14 @@ using namespace muse::draw;
 static const hb_tag_t KernTag = HB_TAG('k', 'e', 'r', 'n'); // kerning operations
 static const hb_tag_t LigaTag = HB_TAG('l', 'i', 'g', 'a'); // standard ligature substitution
 static const hb_tag_t CligTag = HB_TAG('c', 'l', 'i', 'g'); // contextual ligature substitution
-static const hb_tag_t DligTag = HB_TAG('d', 'l', 'i', 'g'); // contextual ligature substitution
-static const hb_tag_t HligTag = HB_TAG('h', 'l', 'i', 'g'); // contextual ligature substitution
 
+// The features text shaping uses by default, as Qt does. Not 'dlig' (discretionary)
+// or 'hlig' (historical) ligatures: those are opt-in styles, and fonts like DejaVu
+// Serif have a tall arched "st" among them, which changed glyphs and measurements.
 static const std::vector<hb_feature_t> HB_FEATURES = {
     { KernTag, 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
     { LigaTag, 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
-    { CligTag, 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
-    { DligTag, 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
-    { HligTag, 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END }
+    { CligTag, 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END }
 };
 
 static FT_Library ftlib = nullptr;
@@ -94,7 +93,50 @@ struct muse::draw::FData
     std::unordered_map<glyph_idx_t, GlyphMetrics> glyphsMetrics;
     std::unordered_map<glyph_idx_t, SymbolMetrics> symbolMetrics;
     FT_Size_Metrics metrics;
+
+    // Line metrics, 26.6 and unrounded (see computeLineMetrics)
+    f26dot6_t ascent = 0;
+    f26dot6_t descent = 0;
+    f26dot6_t leading = 0;
 };
+
+//! Line metrics as Qt gives them with QFont::PreferTypoLineMetrics, which
+//! Font::toQFont sets, so layout is tuned to these: the OS/2 table's
+//! typographic ascender, descender and line gap when it has them, otherwise
+//! hhea, falling back to the Windows metrics if hhea is empty. Scaled without
+//! the whole-pixel rounding of FT_Size_Metrics.
+static void computeLineMetrics(FData* d)
+{
+    FT_Face face = d->face;
+    if (!FT_IS_SCALABLE(face)) {
+        d->ascent = d->metrics.ascender;
+        d->descent = -d->metrics.descender;
+        d->leading = d->metrics.height - d->metrics.ascender + d->metrics.descender;
+        return;
+    }
+
+    FT_Long ascender = face->ascender;
+    FT_Long descender = face->descender; // negative: below the baseline
+    FT_Long lineGap = face->height - face->ascender + face->descender;
+
+    const TT_OS2* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
+    if (os2 && os2->version != 0xFFFF) {
+        if (os2->sTypoAscender != 0 || os2->sTypoDescender != 0) {
+            ascender = os2->sTypoAscender;
+            descender = os2->sTypoDescender;
+            lineGap = os2->sTypoLineGap;
+        } else if (ascender == 0 && descender == 0) {
+            ascender = os2->usWinAscent;
+            descender = -static_cast<FT_Long>(os2->usWinDescent);
+            lineGap = 0;
+        }
+    }
+
+    const FT_Fixed yScale = face->size->metrics.y_scale;
+    d->ascent = FT_MulFix(ascender, yScale);
+    d->descent = FT_MulFix(-descender, yScale);
+    d->leading = FT_MulFix(lineGap, yScale);
+}
 
 FontFaceFT::FontFaceFT()
 {
@@ -151,6 +193,7 @@ bool FontFaceFT::load(const FaceKey& key, const io::path_t& path, bool isSymbolM
     }
 
     m_data->metrics = m_data->face->size->metrics;
+    computeLineMetrics(m_data);
 
     return true;
 }
@@ -335,21 +378,17 @@ const msdfgen::Shape& FontFaceFT::glyphShape(glyph_idx_t idx) const
 
 f26dot6_t FontFaceFT::leading() const
 {
-    const auto& metrics = m_data->metrics;
-    f26dot6_t v = metrics.height - metrics.ascender + metrics.descender;
-    return v;
+    return m_data->leading;
 }
 
 f26dot6_t FontFaceFT::ascent() const
 {
-    f26dot6_t v = m_data->metrics.ascender;
-    return v;
+    return m_data->ascent;
 }
 
 f26dot6_t FontFaceFT::descent() const
 {
-    f26dot6_t v = -m_data->metrics.descender;
-    return v;
+    return m_data->descent;
 }
 
 f26dot6_t FontFaceFT::xHeight() const

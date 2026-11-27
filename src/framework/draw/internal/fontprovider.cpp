@@ -21,10 +21,31 @@
  */
 #include "fontprovider.h"
 
+#include "types/fontstypes.h"
+
 #include "log.h"
 
 using namespace muse;
 using namespace muse::draw;
+
+//! Engraving lays out in units of 1/1200 inch (mu::engraving::DPI) and expects
+//! metrics in those units; QFontProvider gets them by measuring on a 1200 DPI
+//! paint device. FontsEngine converts point sizes to pixels at 360 DPI
+//! (draw/types/fontstypes.h: DPI = 72 * 5), which suits drawing, where Painter
+//! first scales fonts by 1200 / 360. So point sizes are scaled up here, before
+//! measuring; without this, every text metric comes out 1200 / 360 too small.
+static constexpr double ENGRAVING_DPI = 1200.0;
+static constexpr double FONTS_ENGINE_DPI = DPI;
+
+static Font layoutFont(const Font& f)
+{
+    if (f.pixelSize() > 0) {
+        return f;
+    }
+    Font scaled = f;
+    scaled.setPointSizeF(f.pointSizeF() * ENGRAVING_DPI / FONTS_ENGINE_DPI);
+    return scaled;
+}
 
 int FontProvider::addSymbolFont(const muse::String& family, const io::path_t& path)
 {
@@ -35,32 +56,32 @@ int FontProvider::addSymbolFont(const muse::String& family, const io::path_t& pa
 
 double FontProvider::lineSpacing(const muse::draw::Font& f) const
 {
-    return fontsEngine()->lineSpacing(f);
+    return fontsEngine()->lineSpacing(layoutFont(f));
 }
 
 double FontProvider::xHeight(const muse::draw::Font& f) const
 {
-    return fontsEngine()->xHeight(f);
+    return fontsEngine()->xHeight(layoutFont(f));
 }
 
 double FontProvider::height(const muse::draw::Font& f) const
 {
-    return fontsEngine()->height(f);
+    return fontsEngine()->height(layoutFont(f));
 }
 
 double FontProvider::ascent(const muse::draw::Font& f) const
 {
-    return fontsEngine()->ascent(f);
+    return fontsEngine()->ascent(layoutFont(f));
 }
 
 double FontProvider::capHeight(const muse::draw::Font& f) const
 {
-    return fontsEngine()->capHeight(f);
+    return fontsEngine()->capHeight(layoutFont(f));
 }
 
 double FontProvider::descent(const muse::draw::Font& f) const
 {
-    return fontsEngine()->descent(f);
+    return fontsEngine()->descent(layoutFont(f));
 }
 
 bool FontProvider::inFont(const muse::draw::Font& f, char32_t ucs4) const
@@ -71,25 +92,25 @@ bool FontProvider::inFont(const muse::draw::Font& f, char32_t ucs4) const
 // Text
 double FontProvider::horizontalAdvance(const muse::draw::Font& f, const muse::String& string) const
 {
-    return fontsEngine()->horizontalAdvance(f, string.toStdU32String());
+    return fontsEngine()->horizontalAdvance(layoutFont(f), string.toStdU32String());
 }
 
 double FontProvider::horizontalAdvance(const muse::draw::Font& f, char32_t ucs4) const
 {
-    return fontsEngine()->horizontalAdvance(f, ucs4);
+    return fontsEngine()->horizontalAdvance(layoutFont(f), ucs4);
 }
 
 RectF FontProvider::boundingRect(const muse::draw::Font& f, const muse::String& string) const
 {
-    return fontsEngine()->boundingRect(f, string.toStdU32String());
+    return fontsEngine()->boundingRect(layoutFont(f), string.toStdU32String());
 }
 
 RectF FontProvider::boundingRect(const muse::draw::Font& f, char32_t ucs4) const
 {
-    return fontsEngine()->boundingRect(f, ucs4);
+    return fontsEngine()->boundingRect(layoutFont(f), ucs4);
 }
 
 RectF FontProvider::tightBoundingRect(const muse::draw::Font& f, const muse::String& string) const
 {
-    return fontsEngine()->tightBoundingRect(f, string.toStdU32String());
+    return fontsEngine()->tightBoundingRect(layoutFont(f), string.toStdU32String());
 }

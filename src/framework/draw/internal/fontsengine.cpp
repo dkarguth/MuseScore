@@ -212,17 +212,27 @@ RectF FontsEngine::boundingRect(const Font& f, const std::u32string& text) const
         return RectF();
     }
 
-    FBBox rect;      // f26dot6_t units
-    FBBox lineRect;  // f26dot6_t units
-    bool isFirstLine = true;
-    bool isFirstInLine = true;
+    // Like QFontMetricsF::boundingRect, which layout is tuned to: horizontally
+    // the union of the glyphs' ink boxes at their pen positions; vertically at
+    // least the line box (ascent above the baseline to descent below), more if
+    // a glyph reaches beyond it. Lines are stacked by the line spacing.
+    // All in f26dot6_t units.
+    const f26dot6_t ascent = rf->face->ascent();
+    const f26dot6_t descent = rf->face->descent();
+    const f26dot6_t lineSpacing = rf->face->leading() + ascent + descent;
+
+    f26dot6_t left = 0;
+    f26dot6_t right = 0;
+    f26dot6_t top = 0;
+    f26dot6_t bottom = 0;
+    bool hasInk = false;
 
     std::vector<TextBlock> lines = splitTextByLines(text);
-    for (const TextBlock& l : lines) {
-        lineRect = FBBox();
-        isFirstInLine = true;
+    for (size_t lineIdx = 0; lineIdx < lines.size(); ++lineIdx) {
+        const f26dot6_t baseline = lineSpacing * static_cast<f26dot6_t>(lineIdx);
+        f26dot6_t pen = 0;
 
-        std::vector<TextBlock> fontFaceBlocks = splitTextByFontFaces(rf, l);
+        std::vector<TextBlock> fontFaceBlocks = splitTextByFontFaces(rf, lines.at(lineIdx));
         for (const TextBlock& ffBlock : fontFaceBlocks) {
             const IFontFace* fontFace = nullptr;
             if (rf->face->glyphIndex(*ffBlock.text) != 0) {
@@ -237,29 +247,33 @@ RectF FontsEngine::boundingRect(const Font& f, const std::u32string& text) const
             std::vector<GlyphPos> glyphs = fontFace->glyphs(ffBlock.text, ffBlock.lenght);
 
             for (const GlyphPos& g : glyphs) {
-                FBBox bbox = rf->face->glyphBbox(g.idx);
-                if (isFirstInLine) {
-                    lineRect = bbox;
-                    isFirstInLine = false;
-                } else {
-                    lineRect.setWidth(lineRect.width() + bbox.width());
-                    lineRect.setHeight(std::max(lineRect.height(), bbox.height()));
-                    lineRect.setTop(std::min(lineRect.top(), bbox.top()));
-                    lineRect.setLeft(std::min(lineRect.left(), bbox.left()));
+                const FBBox bbox = fontFace->glyphBbox(g.idx);
+                if (bbox.width() > 0 && bbox.height() > 0) { // spaces have no ink
+                    const f26dot6_t l = pen + bbox.left();
+                    const f26dot6_t t = baseline + bbox.top();
+                    if (!hasInk) {
+                        left = l;
+                        right = l + bbox.width();
+                        top = t;
+                        bottom = t + bbox.height();
+                        hasInk = true;
+                    } else {
+                        left = std::min(left, l);
+                        right = std::max(right, l + bbox.width());
+                        top = std::min(top, t);
+                        bottom = std::max(bottom, t + bbox.height());
+                    }
                 }
+                pen += g.x_advance;
             }
-        }
-
-        if (isFirstLine) {
-            rect = lineRect;
-            isFirstLine = false;
-        } else {
-            rect.setWidth(std::max(rect.width(), lineRect.width()));
-            rect.setHeight(rect.height() + lineRect.height());
         }
     }
 
-    return fromFBBox(rect, rf->pixelScale());
+    const f26dot6_t lastBaseline = lineSpacing * static_cast<f26dot6_t>(lines.size() - 1);
+    top = hasInk ? std::min(top, -ascent) : -ascent;
+    bottom = hasInk ? std::max(bottom, lastBaseline + descent) : lastBaseline + descent;
+
+    return fromFBBox(FBBox(left, top, right - left, bottom - top), rf->pixelScale());
 }
 
 RectF FontsEngine::tightBoundingRect(const Font& f, const std::u32string& text) const

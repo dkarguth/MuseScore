@@ -119,7 +119,8 @@ inline int pixelSizeForFont(const Font& f)
     if (f.pixelSize() > 0) {
         return f.pixelSize();
     } else {
-        return f.pointSizeF() * DPI / 72.0;
+        // Rounded, like Qt (truncating made text metrics up to a pixel small)
+        return static_cast<int>(f.pointSizeF() * DPI / 72.0 + 0.5);
     }
 }
 

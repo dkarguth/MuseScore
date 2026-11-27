@@ -89,7 +89,6 @@ add_library(noqt_engine STATIC
     stdfilesystem.cpp
     stdfilesystem.h
     engravingconfigurationstub.h
-    layoutfontprovider.h
     textoutliner.cpp
     textoutliner.h
     svgexport.cpp
