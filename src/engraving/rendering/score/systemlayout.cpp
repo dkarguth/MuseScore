@@ -2077,6 +2077,12 @@ void SystemLayout::restoreOldSystemLayout(System* system, LayoutContext& ctx)
     }
 
     layoutTiesAndBends(elements, ctx);
+
+    // Laying out these measures again reset their lyrics' word reflow (Sid::lyricsJustifyWords),
+    // and this system isn't laid out again: reflow its words again, or the first words of
+    // the next system after an edit lose their reflow until the next full layout.
+    // (Only the reflow: the rest of layoutLyrics() isn't needed and must not run twice.)
+    LyricsLayout::justifyWords(system, ctx);
 }
 
 void SystemLayout::layoutSystem(System* system, LayoutContext& ctx, double xo1, const bool isFirstSystem, bool firstSystemIndent)
