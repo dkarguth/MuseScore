@@ -22,7 +22,8 @@
 
 //! hymn_viewer_wx [score.mscz] [--substitute "Missing Family=Installed Family"]... [--colors 256]
 //!
-//! Read-only score viewer: MuseScore's engraving engine (no Qt) laid out and
+//! Score viewer with a first editing proof (select a note, Up/Down arrows change
+//! its pitch, undo/redo, save): MuseScore's engraving engine (no Qt) laid out and
 //! rendered by noqt::Document, shown in a wxWidgets window.
 //!
 //! Written against the API common to wxWidgets 2.8 and 3.x, so the same code
@@ -72,7 +73,12 @@ enum {
     ID_FIT_WIDTH,
     ID_FIT_PAGE,
     ID_ZOOM_COMBO,
+    ID_PITCH_UP,
+    ID_PITCH_DOWN,
 };
+
+// Selection outline (MuseScore's voice 1 blue)
+const wxColour SELECTION_COLOUR(0, 101, 191);
 
 const wxString APP_NAME = wxT("Hymn Viewer");
 
@@ -117,7 +123,19 @@ public:
 
     std::function<void()> onViewChanged;
 
-    void setDocument(const noqt::Document* doc)
+    //! After an edit: pages are rendered again (their number may have changed); the view stays put
+    void documentChanged()
+    {
+        m_cache.clear();
+        if (m_doc) {
+            m_cache.resize(m_doc->pageCount());
+        }
+        updateLayout();
+        Refresh();
+        notify();
+    }
+
+    void setDocument(noqt::Document* doc)
     {
         m_doc = doc;
         m_cache.clear();
@@ -299,6 +317,76 @@ private:
             dc.SetBrush(*wxTRANSPARENT_BRUSH);
             dc.DrawRectangle(r.x - 1, r.y - 1, r.width + 2, r.height + 2);
         }
+
+        // Selection: an outline drawn over the page, which itself is rendered as printed
+        const double s = pixelsPerUnit();
+        dc.SetPen(wxPen(SELECTION_COLOUR, 2));
+        dc.SetBrush(*wxTRANSPARENT_BRUSH);
+        for (const noqt::PageRect& sel : m_doc->selectionRects()) {
+            if (sel.page >= m_pageRects.size()) {
+                continue;
+            }
+            const wxRect& r = m_pageRects[sel.page];
+            dc.DrawRectangle(r.x + static_cast<int>(sel.x * s) - 3, r.y + static_cast<int>(sel.y * s) - 3,
+                             static_cast<int>(sel.width * s) + 6, static_cast<int>(sel.height * s) + 6);
+        }
+    }
+
+    void OnLeftDown(wxMouseEvent& event)
+    {
+        SetFocus();
+        if (!m_doc) {
+            return;
+        }
+        int x, y;
+        CalcUnscrolledPosition(event.GetX(), event.GetY(), &x, &y);
+        bool selected = false;
+        for (size_t i = 0; i < m_pageRects.size(); ++i) {
+            const wxRect& r = m_pageRects[i];
+            if (r.Contains(x, y)) {
+                const double s = pixelsPerUnit();
+                selected = m_doc->selectAt(i, (x - r.x) / s, (y - r.y) / s);
+                break;
+            }
+        }
+        if (!selected) {
+            m_doc->clearSelection();
+        }
+        Refresh();
+        notify();
+    }
+
+    //! Keys that act on the selection; everything else scrolls as usual
+    void OnKeyDown(wxKeyEvent& event)
+    {
+        if (!m_doc || !m_doc->hasSelection() || event.HasModifiers()) {
+            event.Skip();
+            return;
+        }
+        switch (event.GetKeyCode()) {
+        case WXK_UP:
+            sendCommand(ID_PITCH_UP);
+            break;
+        case WXK_DOWN:
+            sendCommand(ID_PITCH_DOWN);
+            break;
+        case WXK_ESCAPE:
+            m_doc->clearSelection();
+            Refresh();
+            notify();
+            break;
+        default:
+            event.Skip();
+            break;
+        }
+    }
+
+    //! Runs a menu command in the frame, so keys and menus share one implementation
+    void sendCommand(int id)
+    {
+        wxCommandEvent command(wxEVT_COMMAND_MENU_SELECTED, id);
+        command.SetEventObject(this);
+        GetParent()->GetEventHandler()->ProcessEvent(command);
     }
 
     void OnEraseBackground(wxEraseEvent&) {}
@@ -347,7 +435,7 @@ private:
         event.Skip();
     }
 
-    const noqt::Document* m_doc = nullptr;
+    noqt::Document* m_doc = nullptr;
     double m_zoom = 1.0;
     Fit m_fit = Fit::Width;
     int m_screenDpi = 96;
@@ -366,6 +454,8 @@ BEGIN_EVENT_TABLE(ScoreCanvas, wxScrolledWindow)
     EVT_MOUSEWHEEL(ScoreCanvas::OnMouseWheel)
     EVT_SCROLLWIN(ScoreCanvas::OnScroll)
     EVT_IDLE(ScoreCanvas::OnIdle)
+    EVT_LEFT_DOWN(ScoreCanvas::OnLeftDown)
+    EVT_KEY_DOWN(ScoreCanvas::OnKeyDown)
 END_EVENT_TABLE()
 
 // --- MainFrame -------------------------------------------------------------
@@ -380,6 +470,8 @@ public:
 
         wxMenu* file = new wxMenu;
         file->Append(wxID_OPEN, wxT("&Open...\tCtrl+O"), wxT("Open a score"));
+        file->Append(wxID_SAVE, wxT("&Save\tCtrl+S"), wxT("Save the score"));
+        file->Append(wxID_SAVEAS, wxT("Save &As...\tCtrl+Shift+S"), wxT("Save the score under a new name"));
         file->Append(wxID_CLOSE, wxT("&Close\tCtrl+W"), wxT("Close the score"));
         file->AppendSeparator();
         file->Append(wxID_EXIT, wxT("E&xit"), wxT("Quit ") + APP_NAME);
@@ -393,11 +485,20 @@ public:
         view->Append(ID_FIT_WIDTH, wxT("Page &Width"), wxT("Fit the page width to the window"));
         view->Append(ID_FIT_PAGE, wxT("&Whole Page"), wxT("Fit the whole page in the window"));
 
+        // Up/Down arrows are handled by the score view (they scroll when nothing is selected)
+        wxMenu* edit = new wxMenu;
+        edit->Append(wxID_UNDO, wxT("&Undo\tCtrl+Z"), wxT("Undo the last change"));
+        edit->Append(wxID_REDO, wxT("&Redo\tCtrl+Y"), wxT("Redo the change undone last"));
+        edit->AppendSeparator();
+        edit->Append(ID_PITCH_UP, wxT("Pitch &Up"), wxT("Raise the selected note a semitone (Up arrow)"));
+        edit->Append(ID_PITCH_DOWN, wxT("Pitch &Down"), wxT("Lower the selected note a semitone (Down arrow)"));
+
         wxMenu* help = new wxMenu;
         help->Append(wxID_ABOUT, wxT("&About ") + APP_NAME);
 
         wxMenuBar* bar = new wxMenuBar;
         bar->Append(file, wxT("&File"));
+        bar->Append(edit, wxT("&Edit"));
         bar->Append(view, wxT("&View"));
         bar->Append(help, wxT("&Help"));
         SetMenuBar(bar);
@@ -414,6 +515,10 @@ public:
 
         wxToolBar* tb = CreateToolBar(wxTB_HORIZONTAL | wxTB_FLAT);
         tb->AddTool(wxID_OPEN, wxT("Open"), wxArtProvider::GetBitmap(wxART_FILE_OPEN, wxART_TOOLBAR), wxT("Open score"));
+        tb->AddTool(wxID_SAVE, wxT("Save"), wxArtProvider::GetBitmap(wxART_FILE_SAVE, wxART_TOOLBAR), wxT("Save score"));
+        tb->AddSeparator();
+        tb->AddTool(wxID_UNDO, wxT("Undo"), wxArtProvider::GetBitmap(wxART_UNDO, wxART_TOOLBAR), wxT("Undo"));
+        tb->AddTool(wxID_REDO, wxT("Redo"), wxArtProvider::GetBitmap(wxART_REDO, wxART_TOOLBAR), wxT("Redo"));
         tb->AddSeparator();
         m_zoomCombo = new wxComboBox(tb, ID_ZOOM_COMBO, wxEmptyString, wxDefaultPosition, wxSize(110, -1),
                                      0, NULL, wxCB_DROPDOWN | wxTE_PROCESS_ENTER);
@@ -454,22 +559,100 @@ public:
         m_doc = std::move(doc);
         m_path = path;
         m_lastDir = wxFileName(path).GetPath();
-
-        wxString title = fromUtf8(m_doc->title());
-        if (title.empty()) {
-            title = wxFileName(path).GetName();
-        }
-        SetTitle(title + wxT(" - ") + APP_NAME);
         m_canvas->setDocument(m_doc.get());
+        updateTitle();
         return true;
     }
 
 private:
+    void updateTitle()
+    {
+        if (!m_doc) {
+            SetTitle(APP_NAME);
+            return;
+        }
+        wxString title = fromUtf8(m_doc->title());
+        if (title.empty()) {
+            title = wxFileName(m_path).GetName();
+        }
+        SetTitle((m_doc->isModified() ? wxT("*") : wxT("")) + title + wxT(" - ") + APP_NAME);
+    }
+
+    //! After any change to the score
+    void documentChanged()
+    {
+        m_canvas->documentChanged();
+        updateTitle();
+        updateStatus();
+    }
+
+    bool saveTo(const wxString& path)
+    {
+        std::string error;
+        bool ok;
+        {
+            wxBusyCursor busy;
+            ok = m_doc->save(toUtf8(path), error);
+        }
+        if (!ok) {
+            wxMessageBox(wxT("Can't save ") + path + wxT("\n\n") + fromUtf8(error), APP_NAME, wxOK | wxICON_ERROR, this);
+            return false;
+        }
+        m_path = path;
+        m_lastDir = wxFileName(path).GetPath();
+        updateTitle();
+        SetStatusText(wxT("Saved ") + wxFileName(path).GetFullName(), 0);
+        return true;
+    }
+
+    bool saveAs()
+    {
+        wxFileName name(m_path);
+        name.SetExt(wxT("mscz"));
+        wxFileDialog dlg(this, wxT("Save Score As"), m_lastDir, name.GetFullName(),
+                         wxT("MuseScore files (*.mscz)|*.mscz"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (dlg.ShowModal() != wxID_OK) {
+            return false;
+        }
+        wxFileName chosen(dlg.GetPath());
+        if (chosen.GetExt().Lower() != wxT("mscz")) {
+            chosen.SetExt(wxT("mscz"));
+        }
+        return saveTo(chosen.GetFullPath());
+    }
+
+    bool save()
+    {
+        // Only .mscz is written; an .mscx is saved under a new name
+        if (m_path.empty() || wxFileName(m_path).GetExt().Lower() != wxT("mscz")) {
+            return saveAs();
+        }
+        return saveTo(m_path);
+    }
+
+    //! Before the score is closed: false if the user cancels
+    bool confirmDiscard()
+    {
+        if (!m_doc || !m_doc->isModified()) {
+            return true;
+        }
+        const int answer = wxMessageBox(wxT("Save changes to ") + wxFileName(m_path).GetFullName() + wxT("?"), APP_NAME,
+                                        wxYES_NO | wxCANCEL | wxICON_QUESTION, this);
+        if (answer == wxYES) {
+            return save();
+        }
+        return answer == wxNO;
+    }
+
     void updateStatus()
     {
         if (m_doc) {
             const int page = m_canvas->visiblePage();
-            SetStatusText(wxString::Format(wxT("Page %d of %d"), page + 1, static_cast<int>(m_doc->pageCount())), 0);
+            wxString first = wxString::Format(wxT("Page %d of %d"), page + 1, static_cast<int>(m_doc->pageCount()));
+            if (m_doc->hasSelection()) {
+                first += wxT("    Selected: ") + fromUtf8(m_doc->selectionDescription());
+            }
+            SetStatusText(first, 0);
             SetStatusText(wxString::Format(wxT("%d measures, %d staves"), static_cast<int>(m_doc->measureCount()),
                                            static_cast<int>(m_doc->staffCount())), 1);
         } else {
@@ -534,6 +717,9 @@ private:
 
     void OnOpen(wxCommandEvent&)
     {
+        if (!confirmDiscard()) {
+            return;
+        }
         wxFileDialog dlg(this, wxT("Open Score"), m_lastDir, wxEmptyString,
                          wxT("MuseScore files (*.mscz;*.mscx)|*.mscz;*.mscx|All files (*.*)|*.*"),
                          wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -542,16 +728,58 @@ private:
         }
     }
 
-    void OnClose(wxCommandEvent&)
+    void OnCloseScore(wxCommandEvent&)
     {
+        if (!confirmDiscard()) {
+            return;
+        }
         m_canvas->setDocument(nullptr);
         m_doc.reset();
         m_path.clear();
-        SetTitle(APP_NAME);
+        updateTitle();
         updateStatus();
     }
 
-    void OnExit(wxCommandEvent&) { Close(true); }
+    void OnCloseWindow(wxCloseEvent& event)
+    {
+        if (event.CanVeto() && !confirmDiscard()) {
+            event.Veto();
+            return;
+        }
+        Destroy();
+    }
+
+    void OnSave(wxCommandEvent&) { save(); }
+    void OnSaveAs(wxCommandEvent&) { saveAs(); }
+
+    void OnUndo(wxCommandEvent&)
+    {
+        if (m_doc && m_doc->undo()) {
+            documentChanged();
+        }
+    }
+
+    void OnRedo(wxCommandEvent&)
+    {
+        if (m_doc && m_doc->redo()) {
+            documentChanged();
+        }
+    }
+
+    void OnPitch(wxCommandEvent& event)
+    {
+        const noqt::EditCommand command = event.GetId() == ID_PITCH_UP ? noqt::EditCommand::PitchUp : noqt::EditCommand::PitchDown;
+        if (m_doc && m_doc->apply(command)) {
+            documentChanged();
+        }
+    }
+
+    void OnUpdateHasScore(wxUpdateUIEvent& event) { event.Enable(m_doc != nullptr); }
+    void OnUpdateUndo(wxUpdateUIEvent& event) { event.Enable(m_doc && m_doc->canUndo()); }
+    void OnUpdateRedo(wxUpdateUIEvent& event) { event.Enable(m_doc && m_doc->canRedo()); }
+    void OnUpdatePitch(wxUpdateUIEvent& event) { event.Enable(m_doc && m_doc->hasSelection()); }
+
+    void OnExit(wxCommandEvent&) { Close(false); }
     void OnZoomIn(wxCommandEvent&) { stepZoom(+1); }
     void OnZoomOut(wxCommandEvent&) { stepZoom(-1); }
     void OnZoom100(wxCommandEvent&) { m_canvas->setZoom(1.0); }
@@ -578,7 +806,21 @@ private:
 
 BEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_MENU(wxID_OPEN, MainFrame::OnOpen)
-    EVT_MENU(wxID_CLOSE, MainFrame::OnClose)
+    EVT_MENU(wxID_SAVE, MainFrame::OnSave)
+    EVT_MENU(wxID_SAVEAS, MainFrame::OnSaveAs)
+    EVT_MENU(wxID_CLOSE, MainFrame::OnCloseScore)
+    EVT_CLOSE(MainFrame::OnCloseWindow)
+    EVT_MENU(wxID_UNDO, MainFrame::OnUndo)
+    EVT_MENU(wxID_REDO, MainFrame::OnRedo)
+    EVT_MENU(ID_PITCH_UP, MainFrame::OnPitch)
+    EVT_MENU(ID_PITCH_DOWN, MainFrame::OnPitch)
+    EVT_UPDATE_UI(wxID_SAVE, MainFrame::OnUpdateHasScore)
+    EVT_UPDATE_UI(wxID_SAVEAS, MainFrame::OnUpdateHasScore)
+    EVT_UPDATE_UI(wxID_CLOSE, MainFrame::OnUpdateHasScore)
+    EVT_UPDATE_UI(wxID_UNDO, MainFrame::OnUpdateUndo)
+    EVT_UPDATE_UI(wxID_REDO, MainFrame::OnUpdateRedo)
+    EVT_UPDATE_UI(ID_PITCH_UP, MainFrame::OnUpdatePitch)
+    EVT_UPDATE_UI(ID_PITCH_DOWN, MainFrame::OnUpdatePitch)
     EVT_MENU(wxID_EXIT, MainFrame::OnExit)
     EVT_MENU(ID_ZOOM_IN, MainFrame::OnZoomIn)
     EVT_MENU(ID_ZOOM_OUT, MainFrame::OnZoomOut)

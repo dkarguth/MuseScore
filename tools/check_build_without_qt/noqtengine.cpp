@@ -43,6 +43,8 @@
 #include "engraving/compat/mscxcompat.h"
 #include "engraving/compat/scoreaccess.h"
 #include "engraving/dom/masterscore.h"
+#include "engraving/dom/note.h"
+#include "engraving/editing/undo.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/page.h"
 #include "engraving/dom/stafftype.h"
@@ -54,6 +56,7 @@
 #include "engraving/rw/mscsaver.h"
 #include "global/io/buffer.h"
 #include "global/io/file.h"
+#include "global/types/translatablestring.h"
 #include "engraving/rendering/score/scorerenderer.h"
 #include "engraving/rendering/single/singlerenderer.h"
 #include "engraving/rendering/editmode/editmoderenderer.h"
@@ -281,8 +284,31 @@ struct noqt::Document::Impl {
     MasterScore* score = nullptr;
     std::vector<std::shared_ptr<DrawData> > pages; // recorded drawing, one per page
     mutable std::unique_ptr<PageRasterizer> rasterizer;
+    size_t savedUndoIndex = 0; // undo stack position when opened or last saved
 
     ~Impl() { delete score; }
+
+    //! Paints each page into recorded draw commands; exports and renders replay them.
+    //! Painted as for printing: selection is shown by the UI, not in the page.
+    void repaint()
+    {
+        pages.clear();
+        for (size_t pi = 0; pi < score->pages().size(); ++pi) {
+            auto provider = std::make_shared<BufferedPaintProvider>();
+            {
+                Painter painter(provider, "page");
+                rendering::IScoreRenderer::ScorePaintOptions opt;
+                opt.isSetViewport = false;
+                opt.isMultiPage = false;
+                opt.isPrinting = true;
+                opt.fromPage = static_cast<int>(pi);
+                opt.toPage = static_cast<int>(pi);
+                rendering::score::Paint::paintScore(&painter, score, opt);
+                painter.endDraw();
+            }
+            pages.push_back(provider->drawData());
+        }
+    }
 };
 
 noqt::Document::Document()
@@ -312,22 +338,8 @@ std::unique_ptr<noqt::Document> noqt::Document::open(const std::string& path, st
     }
     compat::EngravingCompat::doPostLayoutCompatIfNeeded(score);
 
-    // Paint each page once into recorded draw commands; exports and renders replay them
-    for (size_t pi = 0; pi < score->pages().size(); ++pi) {
-        auto provider = std::make_shared<BufferedPaintProvider>();
-        {
-            Painter painter(provider, "page");
-            rendering::IScoreRenderer::ScorePaintOptions opt;
-            opt.isSetViewport = false;
-            opt.isMultiPage = false;
-            opt.isPrinting = true;
-            opt.fromPage = static_cast<int>(pi);
-            opt.toPage = static_cast<int>(pi);
-            rendering::score::Paint::paintScore(&painter, score, opt);
-            painter.endDraw();
-        }
-        doc->m->pages.push_back(provider->drawData());
-    }
+    doc->m->savedUndoIndex = score->undoStack()->currentIndex();
+    doc->m->repaint();
     return doc;
 }
 
@@ -389,7 +401,7 @@ void noqt::Document::renderRgb(size_t page, double scale, double originX, double
     m->rasterizer->render(*m->pages[page], scale, originX, originY, rgb, width, height, stride, stats);
 }
 
-bool noqt::Document::save(const std::string& path, std::string& error) const
+bool noqt::Document::save(const std::string& path, std::string& error)
 {
     // Written to memory first, then to disk through IFileSystem (as hymnal::saveAsMscz)
     io::Buffer buffer;
@@ -417,5 +429,157 @@ bool noqt::Document::save(const std::string& path, std::string& error) const
         error = ret.toString();
         return false;
     }
+    m->savedUndoIndex = m->score->undoStack()->currentIndex();
     return true;
+}
+
+// --- Editing ------------------------------------------------------------------
+
+namespace {
+const Page* pageOf(const EngravingItem* e)
+{
+    const EngravingItem* p = e->findAncestor(ElementType::PAGE);
+    return p ? toPage(p) : nullptr;
+}
+
+size_t pageIndex(const MasterScore* score, const Page* page)
+{
+    const auto& pages = score->pages();
+    for (size_t i = 0; i < pages.size(); ++i) {
+        if (pages.at(i) == page) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+}
+
+bool noqt::Document::selectAt(size_t pageIdx, double x, double y)
+{
+    MasterScore* score = m->score;
+    score->deselectAll();
+    if (pageIdx >= score->pages().size()) {
+        return false;
+    }
+    Page* page = score->pages().at(pageIdx);
+
+    // Like NotationInteraction::hitElements: everything near the point, topmost first
+    const double tolerance = score->style().spatium() * 0.3;
+    const RectF area(x - tolerance, y - tolerance, 2 * tolerance, 2 * tolerance);
+    EngravingItem* best = nullptr;
+    double bestArea = 0.0;
+    for (EngravingItem* e : page->items(area)) {
+        if (!e->selectable() || !e->visible() || e->isPage() || e->isSystem() || e->isStaffLines()) {
+            continue;
+        }
+        const RectF b = e->pageBoundingRect();
+        const double a = b.width() * b.height();
+        if (!best || e->z() > best->z() || (e->z() == best->z() && a < bestArea)) {
+            best = e;
+            bestArea = a;
+        }
+    }
+    if (!best) {
+        return false;
+    }
+    score->select(best, SelectType::SINGLE, best->staffIdx());
+    return true;
+}
+
+void noqt::Document::clearSelection()
+{
+    m->score->deselectAll();
+}
+
+bool noqt::Document::hasSelection() const
+{
+    return !m->score->selection().elements().empty();
+}
+
+std::vector<noqt::PageRect> noqt::Document::selectionRects() const
+{
+    std::vector<PageRect> rects;
+    for (const EngravingItem* e : m->score->selection().elements()) {
+        const size_t pi = pageIndex(m->score, pageOf(e));
+        if (pi == SIZE_MAX) {
+            continue;
+        }
+        const RectF b = e->pageBoundingRect();
+        rects.push_back({ pi, b.x(), b.y(), b.width(), b.height() });
+    }
+    return rects;
+}
+
+std::string noqt::Document::selectionDescription() const
+{
+    const EngravingItem* e = m->score->selection().element();
+    if (!e) {
+        const size_t n = m->score->selection().elements().size();
+        return n ? std::to_string(n) + " elements" : std::string();
+    }
+    std::string d = e->typeName();
+    if (e->isNote()) {
+        d += " " + toNote(e)->tpcUserName(false, true).toStdString();
+    } else if (e->isTextBase()) {
+        d += " \"" + toTextBase(e)->plainText().toStdString() + "\"";
+    }
+    return d;
+}
+
+bool noqt::Document::apply(EditCommand command)
+{
+    MasterScore* score = m->score;
+    if (!hasSelection()) {
+        return false;
+    }
+    const size_t before = score->undoStack()->currentIndex();
+    switch (command) {
+    case EditCommand::PitchUp:
+    case EditCommand::PitchDown:
+        // as NotationInteraction::movePitch
+        score->startCmd(TranslatableString("undoableAction", "Change pitch"));
+        score->upDown(command == EditCommand::PitchUp, UpDownMode::CHROMATIC);
+        score->endCmd();
+        break;
+    }
+    if (score->undoStack()->currentIndex() == before) {
+        return false;
+    }
+    m->repaint();
+    return true;
+}
+
+bool noqt::Document::canUndo() const
+{
+    return m->score->undoStack()->canUndo();
+}
+
+bool noqt::Document::canRedo() const
+{
+    return m->score->undoStack()->canRedo();
+}
+
+bool noqt::Document::undo()
+{
+    if (!canUndo()) {
+        return false;
+    }
+    m->score->undoRedo(/*undo*/ true, nullptr);
+    m->repaint();
+    return true;
+}
+
+bool noqt::Document::redo()
+{
+    if (!canRedo()) {
+        return false;
+    }
+    m->score->undoRedo(/*undo*/ false, nullptr);
+    m->repaint();
+    return true;
+}
+
+bool noqt::Document::isModified() const
+{
+    return m->score->undoStack()->currentIndex() != m->savedUndoIndex;
 }

@@ -54,7 +54,7 @@ static std::vector<uint8_t> renderPage(const noqt::Document& doc, size_t page, i
 }
 
 //! Saves doc, reopens the saved file and compares layout and rendering; returns true if identical
-static bool checkRoundTrip(const noqt::Document& doc, const std::string& savePath)
+static bool checkRoundTrip(noqt::Document& doc, const std::string& savePath)
 {
     std::string error;
     if (!doc.save(savePath, error)) {
