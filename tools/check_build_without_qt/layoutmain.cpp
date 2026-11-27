@@ -21,10 +21,14 @@
  */
 
 //! score_layout_noqt <score.mscz> <outdir> [--substitute "Missing Family=Installed Family"]... [--png-dpi N [--colors 256]]
+//!                   [--save copy.mscz]
 //!
 //! Loads a score, lays it out and writes each page as SVG (and, with --png-dpi,
 //! as PPM rendered by the FreeType rasterizer), using only the engraving engine
 //! and MuseScore's own FreeType font engine: no Qt at all.
+//!
+//! --save: saves the score, reopens the saved file and checks that it lays out
+//! and renders identically (a round trip through the .mscz writer and reader).
 
 #include <cmath>
 #include <cstdio>
@@ -35,6 +39,62 @@
 
 #include "noqtengine.h"
 #include "palette.h"
+
+//! Renders a page at 100 DPI into an RGB buffer
+static std::vector<uint8_t> renderPage(const noqt::Document& doc, size_t page, int& w, int& h)
+{
+    const double scale = 100.0 / noqt::UNITS_PER_INCH;
+    const noqt::PageInfo info = doc.page(page);
+    w = static_cast<int>(std::ceil(info.width * scale));
+    h = static_cast<int>(std::ceil(info.height * scale));
+    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
+    RenderStats st;
+    doc.renderRgb(page, scale, 0, 0, rgb.data(), w, h, w * 3, st);
+    return rgb;
+}
+
+//! Saves doc, reopens the saved file and compares layout and rendering; returns true if identical
+static bool checkRoundTrip(const noqt::Document& doc, const std::string& savePath)
+{
+    std::string error;
+    if (!doc.save(savePath, error)) {
+        std::fprintf(stderr, "save failed: %s\n", error.c_str());
+        return false;
+    }
+    std::printf("Saved:    %s (%ju bytes)\n", savePath.c_str(),
+                static_cast<uintmax_t>(std::filesystem::file_size(std::filesystem::u8path(savePath))));
+
+    std::unique_ptr<noqt::Document> copy = noqt::Document::open(savePath, error);
+    if (!copy) {
+        std::fprintf(stderr, "reopening the saved file failed: %s\n", error.c_str());
+        return false;
+    }
+
+    bool same = copy->title() == doc.title() && copy->staffCount() == doc.staffCount()
+                && copy->measureCount() == doc.measureCount() && copy->pageCount() == doc.pageCount();
+    std::printf("Reopened: \"%s\", %zu staves, %zu measures, %zu pages%s\n", copy->title().c_str(), copy->staffCount(),
+                copy->measureCount(), copy->pageCount(), same ? "" : "  <- DIFFERS");
+
+    for (size_t pi = 0; pi < std::min(doc.pageCount(), copy->pageCount()); ++pi) {
+        const noqt::PageInfo a = doc.page(pi);
+        const noqt::PageInfo b = copy->page(pi);
+        int wa, ha, wb, hb;
+        const std::vector<uint8_t> ra = renderPage(doc, pi, wa, ha);
+        const std::vector<uint8_t> rb = renderPage(*copy, pi, wb, hb);
+        size_t diff = 0;
+        if (wa == wb && ha == hb) {
+            for (size_t i = 0; i < ra.size(); i += 3) {
+                diff += (ra[i] != rb[i] || ra[i + 1] != rb[i + 1] || ra[i + 2] != rb[i + 2]) ? 1 : 0;
+            }
+        }
+        const bool pageSame = a.systems == b.systems && a.measures == b.measures && wa == wb && ha == hb && diff == 0;
+        std::printf("  page %zu: %zu/%zu systems, %zu/%zu measures, %zu pixels differ at 100 DPI%s\n", pi + 1, a.systems, b.systems,
+                    a.measures, b.measures, diff, pageSame ? "" : "  <- DIFFERS");
+        same = same && pageSame;
+    }
+    std::printf("Round trip: %s\n", same ? "identical" : "DIFFERENT");
+    return same;
+}
 
 static void printStats(const RenderStats& st)
 {
@@ -49,7 +109,7 @@ static void printStats(const RenderStats& st)
 int main(int argc, char** argv)
 {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <score.mscz> <outdir> [--substitute \"Missing=Installed\"]... [--png-dpi N [--colors 256]]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <score.mscz> <outdir> [--substitute \"Missing=Installed\"]... [--png-dpi N [--colors 256]] [--save copy.mscz]\n", argv[0]);
         return 2;
     }
     const std::string scorePath = argv[1];
@@ -58,6 +118,7 @@ int main(int argc, char** argv)
     std::vector<noqt::FontSubstitute>& substitutes = options.substitutes;
     double rasterDpi = 0.0;
     bool paletteColours = false;
+    std::string savePath;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         const std::string arg = argv[i + 1];
@@ -70,6 +131,8 @@ int main(int argc, char** argv)
             rasterDpi = std::stod(arg);
         } else if (opt == "--colors") {
             paletteColours = arg == "256";
+        } else if (opt == "--save") {
+            savePath = arg;
         }
     }
     std::filesystem::create_directories(outDir);
@@ -133,6 +196,10 @@ int main(int argc, char** argv)
             std::printf("    -> %s %dx%d ", ppm.c_str(), w, h);
             printStats(rs);
         }
+    }
+
+    if (!savePath.empty() && !checkRoundTrip(*doc, savePath)) {
+        return 1;
     }
     return 0;
 }

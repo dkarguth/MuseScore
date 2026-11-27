@@ -39,6 +39,7 @@
 #include "draw/internal/fontsdatabase.h"
 #include "draw/internal/fontsengine.h"
 
+#include "engraving/compat/engravingcompat.h"
 #include "engraving/compat/mscxcompat.h"
 #include "engraving/compat/scoreaccess.h"
 #include "engraving/dom/masterscore.h"
@@ -49,11 +50,16 @@
 #include "engraving/infrastructure/smufl.h"
 #include "engraving/internal/engravingfontsprovider.h"
 #include "engraving/rendering/score/paint.h"
+#include "engraving/infrastructure/mscwriter.h"
+#include "engraving/rw/mscsaver.h"
+#include "global/io/buffer.h"
+#include "global/io/file.h"
 #include "engraving/rendering/score/scorerenderer.h"
 #include "engraving/rendering/single/singlerenderer.h"
 #include "engraving/rendering/editmode/editmoderenderer.h"
 #include "engraving/style/defaultstyle.h"
 
+#include "applicationstub.h"
 #include "engravingconfigurationstub.h"
 #include "raster.h"
 #include "stdfilesystem.h"
@@ -254,6 +260,8 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
     }
 
     ioc->registerExport<IEngravingConfiguration>(MODULE, std::make_shared<EngravingConfigurationStub>());
+    // Version and revision, which the score writer records in saved files
+    ioc->registerExport<IApplication>(MODULE, std::make_shared<ApplicationStub>());
 
     // Layout engines (EngravingModule::registerExports)
     ioc->registerExport<rendering::IScoreRenderer>(MODULE, new rendering::score::ScoreRenderer());
@@ -294,9 +302,15 @@ std::unique_ptr<noqt::Document> noqt::Document::open(const std::string& path, st
         error = ret.toString();
         return nullptr;
     }
+    // As the app does when opening a file (project/internal/notationproject.cpp):
+    // compatibility fixes for files from older versions around the first layout
+    // (e.g. no title frame padding before 4.6), and capo
+    compat::EngravingCompat::doPreLayoutCompatIfNeeded(score);
+    score->updateCapo(/* ignoreNotationUpdate */ true);
     for (Score* s : score->scoreList()) {
         s->doLayout();
     }
+    compat::EngravingCompat::doPostLayoutCompatIfNeeded(score);
 
     // Paint each page once into recorded draw commands; exports and renders replay them
     for (size_t pi = 0; pi < score->pages().size(); ++pi) {
@@ -373,4 +387,35 @@ void noqt::Document::renderRgb(size_t page, double scale, double originX, double
         m->rasterizer = std::make_unique<PageRasterizer>();
     }
     m->rasterizer->render(*m->pages[page], scale, originX, originY, rgb, width, height, stride, stats);
+}
+
+bool noqt::Document::save(const std::string& path, std::string& error) const
+{
+    // Written to memory first, then to disk through IFileSystem (as hymnal::saveAsMscz)
+    io::Buffer buffer;
+    MscWriter::Params params;
+    params.filePath = io::path_t(path);
+    params.mode = MscIoMode::Zip;
+    params.device = &buffer;
+
+    bool ok = false;
+    {
+        MscWriter writer(params);
+        if (writer.open()) {
+            MscSaver saver(m->score->iocContext());
+            ok = saver.writeMscz(m->score, writer, /*createThumbnail*/ false);
+            writer.close();
+            ok = ok && !writer.hasError();
+        }
+    }
+    if (!ok) {
+        error = "can't write the score";
+        return false;
+    }
+    Ret ret = io::File::writeFile(io::path_t(path), buffer.data());
+    if (!ret) {
+        error = ret.toString();
+        return false;
+    }
+    return true;
 }

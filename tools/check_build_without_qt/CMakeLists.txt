@@ -82,6 +82,11 @@ target_link_libraries(engraving_app
 include(${MU_ROOT}/src/framework/draw/cmake/SetupFreeType.cmake)
 include(${MU_ROOT}/src/framework/draw/cmake/SetupHarfBuzz.cmake)
 
+# Version recorded in saved files: version.cmake, and the git revision
+include(${MU_ROOT}/version.cmake)
+execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY ${MU_ROOT}
+    OUTPUT_VARIABLE NOQT_APP_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+
 add_library(noqt_engine STATIC
     noqtengine.cpp
     noqtengine.h
@@ -89,6 +94,7 @@ add_library(noqt_engine STATIC
     stdfilesystem.cpp
     stdfilesystem.h
     engravingconfigurationstub.h
+    applicationstub.h
     textoutliner.cpp
     textoutliner.h
     svgexport.cpp
@@ -112,6 +118,8 @@ add_library(noqt_engine STATIC
 
 target_compile_definitions(noqt_engine PRIVATE
     MU_SOURCE_ROOT="${MU_ROOT}"
+    NOQT_APP_VERSION="${MUSE_APP_VERSION}"
+    NOQT_APP_REVISION="${NOQT_APP_REVISION}"
     # Despite its name this only switches off the msdfgen glyph rendering path
     # (not built here); measuring and shaping stay FreeType/HarfBuzz.
     MUSE_MODULE_DRAW_USE_QTTEXTDRAW

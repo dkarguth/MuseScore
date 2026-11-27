@@ -78,6 +78,9 @@ public:
     size_t pageCount() const;
     PageInfo page(size_t index) const;
 
+    //! Saves the score as .mscz (score and style; no thumbnail)
+    bool save(const std::string& path, std::string& error) const;
+
     bool writeSvg(size_t page, const std::string& path, RenderStats& stats) const;
 
     //! Renders a page (or the part of it starting at originX/Y, in engraving units)
