@@ -22,18 +22,26 @@ if (PLATFORM_DETECTED)
     return()
 endif()
 
+# The target system (differs from the host when cross-compiling, e.g. for
+# Windows 2000 with MinGW); before project() only the host is known
+if (CMAKE_SYSTEM_NAME)
+    set(MUSE_TARGET_SYSTEM_NAME ${CMAKE_SYSTEM_NAME})
+else()
+    set(MUSE_TARGET_SYSTEM_NAME ${CMAKE_HOST_SYSTEM_NAME})
+endif()
+
 if(${CMAKE_CXX_COMPILER} MATCHES "/em\\+\\+(-[a-zA-Z0-9.])?$")
     set(OS_IS_WASM 1)
-elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Windows")
+elseif(${MUSE_TARGET_SYSTEM_NAME} MATCHES "Windows")
     set(OS_IS_WIN 1)
-elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Linux")
+elseif(${MUSE_TARGET_SYSTEM_NAME} MATCHES "Linux")
     set(OS_IS_LIN 1)
-elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "FreeBSD")
+elseif(${MUSE_TARGET_SYSTEM_NAME} MATCHES "FreeBSD")
     set(OS_IS_FBSD 1)
-elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Darwin")
+elseif(${MUSE_TARGET_SYSTEM_NAME} MATCHES "Darwin")
     set(OS_IS_MAC 1)
 else()
-    message(FATAL_ERROR "Unsupported platform: ${CMAKE_HOST_SYSTEM_NAME}")
+    message(FATAL_ERROR "Unsupported platform: ${MUSE_TARGET_SYSTEM_NAME}")
 endif()
 
 # architecture detection

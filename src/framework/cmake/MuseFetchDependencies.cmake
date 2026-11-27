@@ -1,5 +1,6 @@
 
-if (OS_IS_WIN)
+# Prebuilt 64-bit MSVC libraries: not for MinGW (e.g. the Windows 2000 build)
+if (OS_IS_WIN AND MSVC)
     include(FetchContent)
     FetchContent_Declare(
       musescore_prebuild_win_deps
@@ -10,4 +11,4 @@ if (OS_IS_WIN)
     set(DEPENDENCIES_DIR ${musescore_prebuild_win_deps_SOURCE_DIR})
     set(DEPENDENCIES_LIB_DIR ${DEPENDENCIES_DIR}/libx64)
     set(DEPENDENCIES_INC ${DEPENDENCIES_DIR}/include)
-endif(OS_IS_WIN)
+endif()

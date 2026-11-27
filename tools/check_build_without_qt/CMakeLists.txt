@@ -31,6 +31,12 @@ set(THIRDPARTY_DIR ${MU_ROOT}/thirdparty)
 set(MUSE_QT_SUPPORT OFF)
 include(${MU_ROOT}/src/framework/cmake/MuseSetupConfiguration.cmake)
 
+# Windows 2000 cross build (win2k/build.sh): zlib comes from the cross-built deps
+if (MINGW AND WIN2K_DEPS)
+    include_directories(${WIN2K_DEPS}/include)
+    link_directories(${WIN2K_DEPS}/lib)
+endif()
+
 set(GLOBAL_NO_INTERNAL ON)
 add_subdirectory(${MU_ROOT}/src/framework/global global)
 
@@ -130,7 +136,13 @@ target_link_libraries(noqt_engine PUBLIC
     ${HARFBUZZ_LIBRARIES}
 )
 
-add_executable(score_layout_noqt layoutmain.cpp)
+# Windows: shim for functions Windows 2000 lacks (see the file)
+set(WIN2K_COMPAT_SOURCES )
+if (WIN32)
+    set(WIN2K_COMPAT_SOURCES win2k/win2kcompat.cpp)
+endif()
+
+add_executable(score_layout_noqt layoutmain.cpp ${WIN2K_COMPAT_SOURCES})
 target_link_libraries(score_layout_noqt noqt_engine)
 
 # --- hymn_viewer_wx: read-only score viewer on wxWidgets 2.8+ (no Qt) ---
@@ -148,8 +160,13 @@ if (WX_CONFIG)
     list(TRANSFORM WX_CXXFLAGS REPLACE "^-I" "-isystem") # no warnings from wx 2.8's own headers
     message(STATUS "hymn_viewer_wx: wxWidgets ${WX_VERSION}")
 
-    add_executable(hymn_viewer_wx wxviewer/hymnviewer.cpp)
+    add_executable(hymn_viewer_wx wxviewer/hymnviewer.cpp ${WIN2K_COMPAT_SOURCES})
     target_compile_options(hymn_viewer_wx PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
+    if (MINGW)
+        # MuseScore builds MinGW code with -mno-ms-bitfields; wx was built with
+        # the default, and its structs must have the same layout on both sides
+        target_compile_options(hymn_viewer_wx PRIVATE -mms-bitfields)
+    endif()
     target_link_libraries(hymn_viewer_wx noqt_engine ${WX_LIBS})
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # wxGTK 2.8 calls Xlib directly; and keep our static FreeType/HarfBuzz
