@@ -66,3 +66,95 @@ target_link_libraries(engraving_app
     iex_guitarpro
     iex_musicxml
 )
+
+# --- score_layout_noqt: load a score, lay it out, write pages as SVG, all without Qt ---
+#
+# The normal app measures text with Qt (QFontProvider). Here MuseScore's own
+# FreeType/HarfBuzz font engine (draw/internal/fontprovider etc.) is used instead,
+# and file access goes through a std::filesystem IFileSystem (stdfilesystem.cpp).
+
+include(${MU_ROOT}/src/framework/draw/cmake/SetupFreeType.cmake)
+include(${MU_ROOT}/src/framework/draw/cmake/SetupHarfBuzz.cmake)
+
+add_library(noqt_engine STATIC
+    noqtengine.cpp
+    noqtengine.h
+    renderstats.h
+    stdfilesystem.cpp
+    stdfilesystem.h
+    engravingconfigurationstub.h
+    layoutfontprovider.h
+    textoutliner.cpp
+    textoutliner.h
+    svgexport.cpp
+    svgexport.h
+    raster.cpp
+    raster.h
+
+    # MuseScore's FreeType font engine (not built by DRAW_NO_INTERNAL)
+    ${MU_ROOT}/src/framework/draw/internal/fontprovider.cpp
+    ${MU_ROOT}/src/framework/draw/internal/fontsdatabase.cpp
+    ${MU_ROOT}/src/framework/draw/internal/fontsengine.cpp
+    ${MU_ROOT}/src/framework/draw/internal/fontfaceft.cpp
+    ${MU_ROOT}/src/framework/draw/internal/fontfacedu.cpp
+
+    # SMuFL music font loading (not built by ENGRAVING_NO_INTERNAL)
+    ${MU_ROOT}/src/engraving/internal/engravingfontsprovider.cpp
+    ${MU_ROOT}/src/engraving/internal/engravingfont.cpp
+)
+
+target_compile_definitions(noqt_engine PRIVATE
+    MU_SOURCE_ROOT="${MU_ROOT}"
+    # Despite its name this only switches off the msdfgen glyph rendering path
+    # (not built here); measuring and shaping stay FreeType/HarfBuzz.
+    MUSE_MODULE_DRAW_USE_QTTEXTDRAW
+)
+
+target_include_directories(noqt_engine PRIVATE
+    ${MU_ROOT}
+    ${MU_ROOT}/src
+    ${MU_ROOT}/src/framework
+    ${MU_ROOT}/src/framework/global
+    ${MU_ROOT}/src/engraving
+    ${MU_ROOT}/src/engraving/infrastructure
+    ${MU_ROOT}/src/framework/draw
+    ${FREETYPE_INCLUDE_DIRS}
+    ${HARFBUZZ_INCLUDE_DIRS}
+)
+
+target_link_libraries(noqt_engine PUBLIC
+    engraving
+    muse::draw
+    muse::global
+    ${FREETYPE_LIBRARIES}
+    ${HARFBUZZ_LIBRARIES}
+)
+
+add_executable(score_layout_noqt layoutmain.cpp)
+target_link_libraries(score_layout_noqt noqt_engine)
+
+# --- hymn_viewer_wx: read-only score viewer on wxWidgets 2.8+ (no Qt) ---
+#
+# Configure with -DWX_CONFIG=/path/to/wx-config of a static Unicode wx build.
+# The viewer only includes noqtengine.h, never engine headers.
+
+set(WX_CONFIG "" CACHE FILEPATH "wx-config of a wxWidgets 2.8+ build; enables hymn_viewer_wx")
+if (WX_CONFIG)
+    execute_process(COMMAND ${WX_CONFIG} --cxxflags OUTPUT_VARIABLE WX_CXXFLAGS OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND ${WX_CONFIG} --libs core,base OUTPUT_VARIABLE WX_LIBS OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND ${WX_CONFIG} --version OUTPUT_VARIABLE WX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+    separate_arguments(WX_CXXFLAGS UNIX_COMMAND "${WX_CXXFLAGS}")
+    separate_arguments(WX_LIBS UNIX_COMMAND "${WX_LIBS}")
+    list(TRANSFORM WX_CXXFLAGS REPLACE "^-I" "-isystem") # no warnings from wx 2.8's own headers
+    message(STATUS "hymn_viewer_wx: wxWidgets ${WX_VERSION}")
+
+    add_executable(hymn_viewer_wx wxviewer/hymnviewer.cpp)
+    target_compile_options(hymn_viewer_wx PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
+    target_link_libraries(hymn_viewer_wx noqt_engine ${WX_LIBS})
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # wxGTK 2.8 calls Xlib directly; and keep our static FreeType/HarfBuzz
+        # private, so GTK/Pango keep using the system ones
+        target_link_libraries(hymn_viewer_wx X11)
+        target_link_options(hymn_viewer_wx PRIVATE -Wl,--exclude-libs,ALL)
+    endif()
+endif()
