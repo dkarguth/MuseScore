@@ -233,6 +233,10 @@ void EngravingCompat::adjustVBoxDistances(MasterScore* masterScore)
                 VBox* vbox = static_cast<VBox*>(mb);
                 vbox->setProperty(Pid::PADDING_TO_NOTATION_ABOVE, Spatium()); // Because pre-4.6 these didn't exist
                 vbox->setProperty(Pid::PADDING_TO_NOTATION_BELOW, Spatium());
+                // No longer the style's values: saved with the score, so the layout survives a save
+                // (once saved, the file is 4.6+ and this compatibility step doesn't run again)
+                vbox->setPropertyFlags(Pid::PADDING_TO_NOTATION_ABOVE, PropertyFlags::UNSTYLED);
+                vbox->setPropertyFlags(Pid::PADDING_TO_NOTATION_BELOW, PropertyFlags::UNSTYLED);
                 if (nextmb && nextmb->isVBoxBase()) {
                     VBox* first = static_cast<VBox*>(mb);
                     VBox* second = static_cast<VBox*>(nextmb);
