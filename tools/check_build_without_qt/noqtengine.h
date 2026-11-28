@@ -98,7 +98,36 @@ enum class Command {
     NoteC, NoteD, NoteE, NoteF, NoteG, NoteA, NoteB,  // enter a note (starts note input if needed)
     ChordC, ChordD, ChordE, ChordF, ChordG, ChordA, ChordB, // add the note to the current chord
     Rest,                                             // enter a rest (outside note input: selection to rests)
+
+    // Measures
+    AppendMeasure,                                    // one measure at the end of the score
+    InsertMeasure,                                    // one measure before the selection
+    DeleteMeasures,                                   // the measures of the selection
 };
+
+//! A new score (File > New): a template score emptied and given these settings, as
+//! MuseScore's New Score wizard does. The template keeps its staves, style and title
+//! frame, with its formatting; the title, composer and lyricist given replace the
+//! frame's texts, and empty ones keep the template's.
+struct NewScoreOptions {
+    std::string templatePath;   // a .mscz or .mscx; empty: MuseScore's SATB closed score template
+    std::string title;
+    std::string composer;
+    std::string lyricist;
+    int keyFifths = 0;          // -7 (7 flats) to 7 (7 sharps)
+    int timeNumerator = 4;
+    int timeDenominator = 4;
+    int measures = 16;
+    enum class Paper {
+        Template,               // the template's page size
+        Letter,
+        A4,
+    };
+    Paper paper = Paper::Template;
+};
+
+//! A template's key and time signature (from its first measure), as defaults for a new score
+bool readTemplateDefaults(const std::string& templatePath, NewScoreOptions& options, std::string& error);
 
 //! Where the next note goes in note input, drawn by the UI
 struct InputCursor {
@@ -112,6 +141,8 @@ class Document
 {
 public:
     static std::unique_ptr<Document> open(const std::string& path, std::string& error);
+    //! A new, unsaved score
+    static std::unique_ptr<Document> create(const NewScoreOptions& options, std::string& error);
     ~Document();
 
     std::string title() const;
@@ -134,6 +165,11 @@ public:
     //! UI can use the key for something else (like scrolling)
     bool execute(Command command);
     bool canExecute(Command command) const;
+
+    //! Adds measures at the end of the score, or before the selection; false if
+    //! nothing changed (e.g. nothing selected to insert before)
+    bool addMeasures(int count, bool beforeSelection);
+    bool deleteSelectedMeasures();
 
     bool isNoteInputMode() const;
     InputCursor inputCursor() const;

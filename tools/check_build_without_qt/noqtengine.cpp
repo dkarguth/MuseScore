@@ -44,6 +44,14 @@
 #include "engraving/compat/scoreaccess.h"
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/note.h"
+#include "engraving/dom/box.h"
+#include "engraving/dom/part.h"
+#include "engraving/dom/factory.h"
+#include "engraving/dom/key.h"
+#include "engraving/dom/sig.h"
+#include "engraving/dom/text.h"
+#include "engraving/dom/timesig.h"
+#include "engraving/infrastructure/mscio.h"
 #include "engraving/dom/chord.h"
 #include "engraving/dom/input.h"
 #include "engraving/dom/measure.h"
@@ -78,6 +86,9 @@ using namespace muse::draw;
 using namespace mu::engraving;
 
 static const std::string MODULE = "noqtengine";
+
+// Folder laid out like the source tree with the engine's resources (see EngineOptions)
+static std::string g_resourceRoot;
 
 static void setupFonts(const std::shared_ptr<IFontsDatabase>& fdb, const std::shared_ptr<EngravingFontsProvider>& efp)
 {
@@ -221,6 +232,7 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
     // File system: std::filesystem, with ":/" resources mapped through the source tree's .qrc files
     auto fileSystem = std::make_shared<StdFileSystem>();
     const std::string root = options.resourceRoot.empty() ? std::string(MU_SOURCE_ROOT) : options.resourceRoot;
+    g_resourceRoot = root;
     if (!fileSystem->addQrc(root + "/src/engraving/engraving.qrc")) {
         error = "engine resources not found in " + root;
         return false;
@@ -522,6 +534,21 @@ std::vector<noqt::PageRect> noqt::Document::selectionRects() const
 
 std::string noqt::Document::selectionDescription() const
 {
+    const Selection& sel = m->score->selection();
+    if (sel.isRange()) {
+        int first = -1, last = -1;
+        for (const EngravingItem* e : sel.elements()) {
+            if (const Measure* measure = e->findMeasure()) {
+                const int no = measure->no() + 1;
+                first = first < 0 ? no : std::min(first, no);
+                last = std::max(last, no);
+            }
+        }
+        if (first > 0) {
+            return first == last ? "Measure " + std::to_string(first)
+                   : "Measures " + std::to_string(first) + "-" + std::to_string(last);
+        }
+    }
     const EngravingItem* e = m->score->selection().element();
     if (!e) {
         const size_t n = m->score->selection().elements().size();
@@ -602,6 +629,11 @@ bool noqt::Document::canExecute(Command command) const
     switch (command) {
     case Command::ToggleNoteInput:
         return true;
+    case Command::AppendMeasure:
+        return true;
+    case Command::InsertMeasure:
+    case Command::DeleteMeasures:
+        return hasSelection();
     case Command::Escape:
         return active;
     case Command::ChordC: case Command::ChordD: case Command::ChordE: case Command::ChordF:
@@ -621,6 +653,17 @@ bool noqt::Document::execute(Command command)
         return false;
     }
     InputState& is = score->inputState();
+    switch (command) {
+    case Command::AppendMeasure:
+        return addMeasures(1, false);
+    case Command::InsertMeasure:
+        return addMeasures(1, true);
+    case Command::DeleteMeasures:
+        return deleteSelectedMeasures();
+    default:
+        break;
+    }
+
     const size_t before = score->undoStack()->currentIndex();
 
     // As the app: a selection change outside note input sets the input state from it
@@ -883,4 +926,336 @@ bool noqt::Document::redo()
 bool noqt::Document::isModified() const
 {
     return m->score->undoStack()->currentIndex() != m->savedUndoIndex;
+}
+
+// --- New score, measures ----------------------------------------------------------
+
+namespace {
+// As MasterNotation's clearMeasures (notation/internal/masternotation.cpp)
+void clearMeasures(MasterScore* masterScore)
+{
+    for (Score* score : masterScore->scoreList()) {
+        for (Part* part : score->parts()) {
+            part->removeNonPrimaryInstruments();
+        }
+        MeasureBaseList* measures = score->measures();
+        for (MeasureBase* measure = measures->first(); measure; measure = measure->next()) {
+            measure->deleteLater();
+        }
+        auto spanners = score->spanner();
+        for (auto spanner = spanners.begin(); spanner != spanners.end(); ++spanner) {
+            score->removeSpanner(spanner->second);
+        }
+        measures->clear();
+    }
+    masterScore->setPlaylistDirty();
+    masterScore->updateRepeatList();
+}
+
+// As MasterNotation's createMeasures, without a pickup measure
+void createMeasures(MasterScore* masterScore, const noqt::NewScoreOptions& options)
+{
+    const Fraction timesig(options.timeNumerator, options.timeDenominator);
+    masterScore->sigmap()->add(0, timesig);
+
+    KeySigEvent keySigEvent;
+    keySigEvent.setConcertKey(static_cast<Key>(std::clamp(options.keyFifths, -7, 7)));
+    for (Staff* staff : masterScore->staves()) {
+        staff->keyList()->clear();
+    }
+
+    for (int i = 0; i < options.measures; ++i) {
+        MeasureBase* measureBase = masterScore->insertMeasure();
+        Measure* measure = measureBase && measureBase->isMeasure() ? toMeasure(measureBase) : nullptr;
+        if (!measure) {
+            break;
+        }
+        measure->setTimesig(timesig);
+        if (i > 0) {
+            measure->setTicks(timesig);
+            continue;
+        }
+        measure->adjustToLen(timesig);
+        TimeSig* ts = Factory::createTimeSig(masterScore->dummy()->segment());
+        ts->setSig(timesig, TimeSigType::NORMAL);
+        masterScore->cmdAddTimeSig(measure, /*staffIdx*/ 0, ts, /*local*/ false);
+        for (Staff* staff : masterScore->staves()) {
+            masterScore->undoChangeKeySig(staff, measure->tick(), keySigEvent);
+        }
+    }
+}
+
+const char* BUILT_IN_TEMPLATE = "/share/templates/02-Choral/04-SATB_Closed_Score/04-SATB_Closed_Score.mscx";
+
+std::string templateFile(const noqt::NewScoreOptions& options)
+{
+    return options.templatePath.empty() ? g_resourceRoot + BUILT_IN_TEMPLATE : options.templatePath;
+}
+
+//! Loads a template score, with the compatibility fixes the app makes when opening a file
+MasterScore* loadTemplate(const std::string& path, std::string& error)
+{
+    MasterScore* score = compat::ScoreAccess::createMasterScoreWithBaseStyle(nullptr);
+    Ret ret = compat::loadMsczOrMscx(score, io::path_t(path), false);
+    if (!ret) {
+        error = "can't read the template " + path + ": " + ret.toString();
+        delete score;
+        return nullptr;
+    }
+    compat::EngravingCompat::doPreLayoutCompatIfNeeded(score);
+    return score;
+}
+
+//! Replaces the words of a text, keeping the formatting tags around them:
+//! "<font size="17"/>Song Title" -> "<font size="17"/>Evening Hymn"
+String replaceWordsKeepingFormat(const String& xml, const std::string& words)
+{
+    const std::string s = xml.toStdString();
+    size_t start = 0;
+    while (start < s.size() && s[start] == '<') {
+        const size_t close = s.find('>', start);
+        if (close == std::string::npos) {
+            break;
+        }
+        start = close + 1;
+    }
+    size_t end = s.size();
+    while (end > start && s[end - 1] == '>') {
+        const size_t open = s.rfind('<', end - 1);
+        if (open == std::string::npos || open < start || s.compare(open, 2, "</") != 0) {
+            break;
+        }
+        end = open;
+    }
+    return String::fromStdString(s.substr(0, start)) + TextBase::plainToXmlText(String::fromStdString(words))
+           + String::fromStdString(s.substr(end));
+}
+}
+
+bool noqt::readTemplateDefaults(const std::string& templatePath, NewScoreOptions& options, std::string& error)
+{
+    NewScoreOptions withPath;
+    withPath.templatePath = templatePath;
+    MasterScore* score = loadTemplate(templateFile(withPath), error);
+    if (!score) {
+        return false;
+    }
+    if (score->nstaves() > 0) {
+        options.keyFifths = static_cast<int>(score->staff(0)->key(Fraction(0, 1)));
+    }
+    const Fraction timesig = score->sigmap()->timesig(Fraction(0, 1)).nominal();
+    if (timesig.numerator() > 0 && timesig.denominator() > 0) {
+        options.timeNumerator = timesig.numerator();
+        options.timeDenominator = timesig.denominator();
+    }
+    delete score;
+    return true;
+}
+
+std::unique_ptr<noqt::Document> noqt::Document::create(const NewScoreOptions& options, std::string& error)
+{
+    if (options.measures < 1 || options.timeNumerator < 1 || options.timeDenominator < 1) {
+        error = "a score needs at least one measure and a valid time signature";
+        return nullptr;
+    }
+    MasterScore* score = loadTemplate(templateFile(options), error);
+    if (!score) {
+        return nullptr;
+    }
+    std::unique_ptr<Document> doc(new Document());
+    doc->m->score = score;
+
+    // As MasterNotation::setupNewScore / applyOptions, for a score made from a template
+    score->undoStack()->setLocked(true);
+    score->setMetaTag(u"workTitle", String::fromStdString(options.title));
+    score->setMetaTag(u"composer", String::fromStdString(options.composer));
+    score->setMetaTag(u"lyricist", String::fromStdString(options.lyricist));
+
+    // The template's title frame: its settings, as the app, and also its texts with their
+    // formatting (the app makes new texts in the default style)
+    VBox* titleFrame = nullptr;
+    std::vector<Text*> titleTexts;
+    if (MeasureBase* mb = score->first(); mb && mb->isVBox()) {
+        const VBox* tvb = toVBox(mb);
+        titleFrame = Factory::createTitleVBox(score->dummy()->system());
+        titleFrame->setBoxHeight(tvb->boxHeight());
+        titleFrame->setBoxWidth(tvb->boxWidth());
+        titleFrame->setTopGap(tvb->topGap());
+        titleFrame->setBottomGap(tvb->bottomGap());
+        titleFrame->setTopMargin(tvb->topMargin());
+        titleFrame->setBottomMargin(tvb->bottomMargin());
+        titleFrame->setLeftMargin(tvb->leftMargin());
+        titleFrame->setRightMargin(tvb->rightMargin());
+        titleFrame->setAutoSizeEnabled(tvb->isAutoSizeEnabled());
+        for (EngravingItem* e : tvb->el()) {
+            if (e->isText()) {
+                titleTexts.push_back(toText(e->clone()));
+            }
+        }
+    }
+    score->clearSystemLocks();
+    clearMeasures(score);
+
+    auto setPaper = [score](double width, double height) {
+        MStyle& style = score->style();
+        const double oldWidth = style.styleD(Sid::pageWidth);
+        style.set(Sid::pageWidth, width);
+        style.set(Sid::pageHeight, height);
+        style.set(Sid::pagePrintableWidth, style.styleD(Sid::pagePrintableWidth) + width - oldWidth);
+        style.precomputeValues();
+    };
+    switch (options.paper) {
+    case NewScoreOptions::Paper::Letter: setPaper(8.5, 11.0);
+        break;
+    case NewScoreOptions::Paper::A4: setPaper(210.0 / 25.4, 297.0 / 25.4);
+        break;
+    case NewScoreOptions::Paper::Template:
+        break;
+    }
+
+    score->checkChordList();
+    createMeasures(score, options);
+
+    const bool hasTitle = !options.title.empty() || !options.composer.empty() || !options.lyricist.empty();
+    if (hasTitle || !titleTexts.empty()) {
+        MeasureBase* first = score->measures()->first();
+        if (!first->isVBox()) {
+            if (!titleFrame) {
+                titleFrame = Factory::createTitleVBox(score->dummy()->system());
+            }
+            titleFrame->setTick(Fraction(0, 1));
+            titleFrame->setNext(first);
+            score->measures()->add(titleFrame);
+            for (Text* t : titleTexts) {
+                t->setParent(titleFrame);
+                titleFrame->add(t);
+            }
+            titleTexts.clear();
+            titleFrame = nullptr; // owned by the score now
+        }
+        auto setText = [score](TextStyleType type, const std::string& words) {
+            if (words.empty()) {
+                return; // the template's text stays
+            }
+            if (Text* item = score->getText(type)) {
+                item->setXmlText(replaceWordsKeepingFormat(item->xmlText(), words));
+            } else if (TextBase* added = score->addText(type)) {
+                added->setPlainText(String::fromStdString(words));
+            }
+        };
+        setText(TextStyleType::TITLE, options.title);
+        setText(TextStyleType::COMPOSER, options.composer);
+        setText(TextStyleType::LYRICIST, options.lyricist);
+    }
+    for (Text* t : titleTexts) {
+        delete t; // not used
+    }
+    delete titleFrame; // not used
+
+    score->setUpTempoMap();
+    score->autoUpdateSpatium();
+    {
+        ScoreLoad sl;
+        for (Score* s : score->scoreList()) {
+            s->doLayout();
+        }
+    }
+    score->undoStack()->setLocked(false);
+
+    doc->m->savedUndoIndex = score->undoStack()->currentIndex();
+    doc->m->repaint();
+    return doc;
+}
+
+bool noqt::Document::addMeasures(int count, bool beforeSelection)
+{
+    // as NotationInteraction::addBoxes
+    MasterScore* score = m->score;
+    if (count < 1) {
+        return false;
+    }
+    MeasureBase* before = nullptr;
+    if (beforeSelection) {
+        const Selection& sel = score->selection();
+        if (sel.isRange() && sel.startSegment()) {
+            before = sel.startSegment()->measure();
+        } else if (!sel.elements().empty()) {
+            for (EngravingItem* e : sel.elements()) {
+                MeasureBase* mb = e->findMeasureBase();
+                if (mb && (!before || mb->index() < before->index())) {
+                    before = mb;
+                }
+            }
+        }
+        if (!before) {
+            return false;
+        }
+    }
+    const size_t undoBefore = score->undoStack()->currentIndex();
+    const int firstIndex = before ? before->index() : static_cast<int>(score->measures()->size());
+
+    Score::InsertMeasureOptions insertOptions;
+    insertOptions.createEmptyMeasures = false;
+    insertOptions.moveSignaturesClef = true;
+    insertOptions.needDeselectAll = false;
+    score->startCmd(TranslatableString("undoableAction", "Add measures"));
+    for (int i = 0; i < count; ++i) {
+        // through Score, as the app: MasterScore::insertMeasure hides this overload
+        static_cast<Score*>(score)->insertMeasure(ElementType::MEASURE, before, insertOptions);
+    }
+    score->endCmd();
+    if (score->undoStack()->currentIndex() == undoBefore) {
+        return false;
+    }
+    // Select the first new measure, as the app does
+    if (MeasureBase* first = score->measure(firstIndex)) {
+        score->select(first, SelectType::SINGLE, 0);
+    }
+    if (!score->inputState().noteEntryMode()) {
+        score->inputState().update(score->selection());
+    }
+    m->repaint();
+    return true;
+}
+
+bool noqt::Document::deleteSelectedMeasures()
+{
+    // as NotationInteraction::removeSelectedMeasures
+    MasterScore* score = m->score;
+    MeasureBase* first = nullptr;
+    MeasureBase* last = nullptr;
+    for (EngravingItem* e : score->selection().elements()) {
+        MeasureBase* mb = e->findMeasureBase();
+        if (!mb) {
+            continue;
+        }
+        if (!first || mb->index() < first->index()) {
+            first = mb;
+        }
+        if (!last || mb->index() > last->index()) {
+            last = mb;
+        }
+    }
+    if (!first || !last || !first->isMeasure() || !last->isMeasure()) {
+        return false;
+    }
+    // A score needs at least one measure (layout and drawing assume it)
+    const int deleting = 1 + toMeasure(last)->measureIndex() - toMeasure(first)->measureIndex();
+    if (deleting >= static_cast<int>(score->nmeasures())) {
+        return false;
+    }
+    const size_t undoBefore = score->undoStack()->currentIndex();
+    score->select(first, SelectType::REPLACE, 0);
+    score->select(last, SelectType::RANGE, 0);
+    score->startCmd(TranslatableString("undoableAction", "Delete measures"));
+    score->cmdTimeDelete();
+    score->endCmd();
+    if (score->undoStack()->currentIndex() == undoBefore) {
+        return false;
+    }
+    if (!score->inputState().noteEntryMode()) {
+        score->inputState().update(score->selection());
+    }
+    m->repaint();
+    return true;
 }

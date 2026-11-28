@@ -34,6 +34,7 @@
 #include <wx/wx.h>
 #include <wx/artprov.h>
 #include <wx/filename.h>
+#include <wx/numdlg.h>
 #include <wx/stdpaths.h>
 
 #include <algorithm>
@@ -45,6 +46,7 @@
 
 #include "../noqtengine.h"
 #include "../palette.h"
+#include "newscoredialog.h"
 #include "shortcuts.h"
 
 namespace {
@@ -101,6 +103,14 @@ wxString defaultScoresDir()
         }
     }
     return wxStandardPaths::Get().GetDocumentsDir();
+}
+
+//! File > New starts from Template.mscz in the scores folder, if there is one;
+//! else from MuseScore's built-in SATB template (empty path)
+wxString defaultTemplatePath()
+{
+    const wxString path = defaultScoresDir() + wxFileName::GetPathSeparator() + wxT("Template.mscz");
+    return wxFileName::FileExists(path) ? path : wxString();
 }
 }
 
@@ -507,7 +517,7 @@ const int ID_ACTION_FIRST = wxID_HIGHEST + 1000;
 const int ID_ACTION_LAST = wxID_HIGHEST + 1999;
 
 // Menus, in menu bar order; actions of a "Notes/..." category go in a submenu of Notes
-const wxChar* MENU_ORDER[] = { wxT("File"), wxT("Edit"), wxT("View"), wxT("Selection"), wxT("Notes"), wxT("Help") };
+const wxChar* MENU_ORDER[] = { wxT("File"), wxT("Edit"), wxT("View"), wxT("Selection"), wxT("Notes"), wxT("Measures"), wxT("Help") };
 
 wxString shortcutsFilePath()
 {
@@ -616,6 +626,7 @@ private:
                 [this, c]() { return m_doc && m_doc->canExecute(c); }, inMenu);
         };
 
+        add("new", wxT("File"), wxT("&New..."), wxT("Create a new SATB score"), wxT("Ctrl+N"), [this]() { onNew(); });
         add("open", wxT("File"), wxT("&Open..."), wxT("Open a score"), wxT("Ctrl+O"), [this]() { onOpen(); });
         add("save", wxT("File"), wxT("&Save"), wxT("Save the score"), wxT("Ctrl+S"), [this]() { save(); }, hasScore);
         add("save-as", wxT("File"), wxT("Save &As..."), wxT("Save the score under a new name"), wxT("Ctrl+Shift+S"),
@@ -716,6 +727,17 @@ private:
                 static_cast<noqt::Command>(static_cast<int>(noqt::Command::ChordC) + i), false);
         }
 
+        cmd("append-measure", wxT("Measures"), wxT("&Append Measure"), wxT("Add a measure at the end of the score"), wxT("Ctrl+B"),
+            noqt::Command::AppendMeasure);
+        add("append-measures", wxT("Measures"), wxT("Append &Measures..."), wxT("Add measures at the end of the score"),
+            wxT("Alt+Shift+B"), [this]() { addMeasures(false); }, hasScore);
+        cmd("insert-measure", wxT("Measures"), wxT("&Insert Measure"), wxT("Insert a measure before the selection"), wxT("Insert"),
+            noqt::Command::InsertMeasure);
+        add("insert-measures", wxT("Measures"), wxT("Insert Mea&sures..."), wxT("Insert measures before the selection"),
+            wxT("Ctrl+Insert"), [this]() { addMeasures(true); }, [this]() { return m_doc && m_doc->hasSelection(); });
+        cmd("delete-measures", wxT("Measures"), wxT("&Delete Selected Measures"), wxT("Delete the measures of the selection"),
+            wxT("Ctrl+Delete"), noqt::Command::DeleteMeasures);
+
         add("about", wxT("Help"), wxT("&About ") + APP_NAME, wxT("About ") + APP_NAME, wxT(""), [this]() { onAbout(); });
 
         for (size_t i = 0; i < m_actions.size(); ++i) {
@@ -765,7 +787,7 @@ private:
             } else {
                 menu = menus[top];
                 // separators: before the shortcuts item, and between groups of the Notes menu
-                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "fit-width" || a.id == "pitch-up"
+                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "delete-measures" || a.id == "fit-width" || a.id == "pitch-up"
                      || a.id == "sharp" || a.id == "escape" || a.id == "extend-next-chord")
                     && menu->GetMenuItemCount() > 0) {
                     menu->AppendSeparator();
@@ -888,11 +910,17 @@ private:
             SetTitle(APP_NAME);
             return;
         }
-        wxString title = fromUtf8(m_doc->title());
-        if (title.empty()) {
-            title = wxFileName(m_path).GetName();
+        SetTitle((m_doc->isModified() ? wxT("*") : wxT("")) + documentName() + wxT(" - ") + APP_NAME);
+    }
+
+    //! The score's title, else its file name, else "Untitled" (a new score)
+    wxString documentName() const
+    {
+        wxString name = m_doc ? fromUtf8(m_doc->title()) : wxString();
+        if (name.empty()) {
+            name = wxFileName(m_path).GetName();
         }
-        SetTitle((m_doc->isModified() ? wxT("*") : wxT("")) + title + wxT(" - ") + APP_NAME);
+        return name.empty() ? wxString(wxT("Untitled")) : name;
     }
 
     bool saveTo(const wxString& path)
@@ -916,7 +944,8 @@ private:
 
     bool saveAs()
     {
-        wxFileName name(m_path);
+        // a new score is offered under its title
+        wxFileName name(m_path.empty() ? documentName() : m_path);
         name.SetExt(wxT("mscz"));
         wxFileDialog dlg(this, wxT("Save Score As"), m_lastDir, name.GetFullName(),
                          wxT("MuseScore files (*.mscz)|*.mscz"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
@@ -945,12 +974,58 @@ private:
         if (!m_doc || !m_doc->isModified()) {
             return true;
         }
-        const int answer = wxMessageBox(wxT("Save changes to ") + wxFileName(m_path).GetFullName() + wxT("?"), APP_NAME,
+        const wxString name = m_path.empty() ? documentName() : wxFileName(m_path).GetFullName();
+        const int answer = wxMessageBox(wxT("Save changes to ") + name + wxT("?"), APP_NAME,
                                         wxYES_NO | wxCANCEL | wxICON_QUESTION, this);
         if (answer == wxYES) {
             return save();
         }
         return answer == wxNO;
+    }
+
+    void onNew()
+    {
+        if (!confirmDiscard()) {
+            return;
+        }
+        NewScoreDialog dlg(this, defaultTemplatePath(), m_lastDir);
+        if (dlg.ShowModal() != wxID_OK) {
+            return;
+        }
+        std::string error;
+        std::unique_ptr<noqt::Document> doc;
+        {
+            wxBusyCursor busy;
+            doc = noqt::Document::create(dlg.options(), error);
+        }
+        if (!doc) {
+            wxMessageBox(wxT("Can't create the score\n\n") + fromUtf8(error), APP_NAME, wxOK | wxICON_ERROR, this);
+            return;
+        }
+        m_canvas->setDocument(nullptr);
+        m_doc = std::move(doc);
+        m_path.clear(); // File > Save asks for a name
+        m_canvas->setDocument(m_doc.get());
+        updateTitle();
+        m_canvas->SetFocus();
+    }
+
+    //! Append Measures... / Insert Measures...: asks how many
+    void addMeasures(bool beforeSelection)
+    {
+        if (!m_doc) {
+            return;
+        }
+        const long count = wxGetNumberFromUser(beforeSelection ? wxT("Number of measures to insert before the selection:")
+                                               : wxT("Number of measures to add at the end of the score:"),
+                                               wxT("Measures:"), beforeSelection ? wxT("Insert Measures") : wxT("Append Measures"),
+                                               1, 1, 999, this);
+        if (count < 1) {
+            return; // cancelled
+        }
+        const size_t revision = m_doc->revision();
+        m_doc->addMeasures(static_cast<int>(count), beforeSelection);
+        afterChange(m_doc->revision() != revision);
     }
 
     void onOpen()
