@@ -161,6 +161,29 @@ struct InputCursor {
     int voice = 0;   // 0-3
 };
 
+//! A note to sound: times in seconds from where playback starts; tied notes are one
+struct PlayNote {
+    double start = 0.0;
+    double duration = 0.0;
+    int pitch = 60;     // MIDI pitch, as played (60 = middle C)
+    int staff = 0;
+    int voice = 0;
+};
+
+//! Where the music is at a time: a line through the system at a chord's position,
+//! for a playback cursor
+struct PlayPosition {
+    double time = 0.0;
+    PageRect cursor;    // width 0: a vertical line
+};
+
+//! The score as it sounds: repeats played out, the tempo marks applied
+struct Playback {
+    std::vector<PlayNote> notes;
+    std::vector<PlayPosition> positions; // in time order
+    double length = 0.0;
+};
+
 //! A loaded, laid-out score
 class Document
 {
@@ -201,6 +224,14 @@ public:
     //! e.g. "Quarter, voice 1, sharp"
     std::string inputStateDescription() const;
     InputStatus inputStatus() const;
+
+    // --- Playback ---
+
+    //! The score from the selection (or the start, if nothing is selected / fromStart)
+    Playback playback(bool fromStart) const;
+    //! The pitches of the selected notes' chords, to sound them while editing
+    //! (empty for a range or rests)
+    std::vector<int> selectedPitches() const;
 
     //! Changes whenever the score changed and the pages were painted again
     size_t revision() const;

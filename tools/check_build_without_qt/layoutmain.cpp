@@ -21,7 +21,7 @@
  */
 
 //! score_layout_noqt <score.mscz> <outdir> [--substitute "Missing Family=Installed Family"]... [--png-dpi N [--colors 256]]
-//!                   [--save copy.mscz]
+//!                   [--save copy.mscz] [--playback notes.txt]
 //!
 //! Loads a score, lays it out and writes each page as SVG (and, with --png-dpi,
 //! as PPM rendered by the FreeType rasterizer), using only the engraving engine
@@ -119,6 +119,7 @@ int main(int argc, char** argv)
     double rasterDpi = 0.0;
     bool paletteColours = false;
     std::string savePath;
+    std::string playbackPath;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         const std::string arg = argv[i + 1];
@@ -133,6 +134,8 @@ int main(int argc, char** argv)
             paletteColours = arg == "256";
         } else if (opt == "--save") {
             savePath = arg;
+        } else if (opt == "--playback") {
+            playbackPath = arg;
         }
     }
     std::filesystem::create_directories(outDir);
@@ -196,6 +199,16 @@ int main(int argc, char** argv)
             std::printf("    -> %s %dx%d ", ppm.c_str(), w, h);
             printStats(rs);
         }
+    }
+
+    // The notes as the composer plays them: start, duration (s), MIDI pitch, staff, voice
+    if (!playbackPath.empty()) {
+        const noqt::Playback pb = doc->playback(true);
+        std::ofstream f(playbackPath);
+        for (const noqt::PlayNote& n : pb.notes) {
+            f << n.start << " " << n.duration << " " << n.pitch << " " << n.staff << " " << n.voice << "\n";
+        }
+        std::printf("Playback: %zu notes, %.1f s -> %s\n", pb.notes.size(), pb.length, playbackPath.c_str());
     }
 
     if (!savePath.empty() && !checkRoundTrip(*doc, savePath)) {

@@ -169,7 +169,8 @@ if (WX_CONFIG)
     list(TRANSFORM WX_CXXFLAGS REPLACE "^-I" "-isystem") # no warnings from wx 2.8's own headers
     message(STATUS "composer: wxWidgets ${WX_VERSION}")
 
-    add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h ${WIN2K_COMPAT_SOURCES})
+    add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h
+        composer/audio.cpp composer/audio.h ${WIN2K_COMPAT_SOURCES})
     target_compile_options(composer PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
     if (MINGW)
         # MuseScore builds MinGW code with -mno-ms-bitfields; wx was built with
@@ -177,6 +178,24 @@ if (WX_CONFIG)
         target_compile_options(composer PRIVATE -mms-bitfields)
     endif()
     target_link_libraries(composer noqt_engine ${WX_LIBS})
+
+    # Sound (composer/audio.cpp): waveOut on Windows, PulseAudio on Linux if found
+    if (WIN32)
+        target_link_libraries(composer winmm)
+    else()
+        find_package(PkgConfig QUIET)
+        if (PkgConfig_FOUND)
+            pkg_check_modules(PULSE_SIMPLE QUIET libpulse-simple)
+        endif()
+        if (PULSE_SIMPLE_FOUND)
+            target_compile_definitions(composer PRIVATE COMPOSER_HAVE_PULSE)
+            target_include_directories(composer PRIVATE ${PULSE_SIMPLE_INCLUDE_DIRS})
+            target_link_libraries(composer ${PULSE_SIMPLE_LIBRARIES} pthread)
+            message(STATUS "composer: sound via PulseAudio")
+        else()
+            message(STATUS "composer: no PulseAudio (libpulse-simple), no sound")
+        endif()
+    endif()
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # wxGTK 2.8 calls Xlib directly; and keep our static FreeType/HarfBuzz
         # private, so GTK/Pango keep using the system ones

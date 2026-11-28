@@ -49,3 +49,14 @@ printf '@echo off\r\nstart "" "%%~dp0composer.exe" --substitute "Caladea=Times N
 
 "$WIN2K_DIR/check-imports.sh" "$DIST/composer.exe" "$DIST/score_layout_noqt.exe"
 echo "packaged in $DIST ($(du -sh "$DIST" | cut -f1))"
+
+# The package as a .zip (Windows Explorer unpacks it without extra software),
+# holding one folder, composer-<arch>
+ZIP="$BUILD_ROOT/composer-$ARCH.zip"
+ZIP_STAGE="$BUILD_ROOT/zip"
+rm -rf "$ZIP_STAGE" "$ZIP"
+mkdir -p "$ZIP_STAGE"
+cp -r "$DIST" "$ZIP_STAGE/composer-$ARCH"
+(cd "$ZIP_STAGE" && zip -q -r -9 "$ZIP" "composer-$ARCH")
+rm -rf "$ZIP_STAGE"
+echo "zipped as $ZIP ($(du -h "$ZIP" | cut -f1))"

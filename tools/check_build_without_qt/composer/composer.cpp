@@ -33,9 +33,11 @@
 
 #include <wx/wx.h>
 #include <wx/artprov.h>
+#include <wx/fileconf.h>
 #include <wx/filename.h>
 #include <wx/numdlg.h>
 #include <wx/stdpaths.h>
+#include <wx/timer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +48,7 @@
 
 #include "../noqtengine.h"
 #include "../palette.h"
+#include "audio.h"
 #include "newscoredialog.h"
 #include "shortcuts.h"
 
@@ -78,12 +81,16 @@ enum {
     ID_FIT_WIDTH,
     ID_FIT_PAGE,
     ID_ZOOM_COMBO,
+    ID_PLAY_TIMER,
 };
 
 // Selection outline (MuseScore's voice 1 blue)
 const wxColour SELECTION_COLOUR(0, 101, 191);
 // Note input cursor, per voice (MuseScore's voice colours)
 const wxColour VOICE_COLOURS[4] = { wxColour(0, 101, 191), wxColour(0, 127, 0), wxColour(197, 63, 0), wxColour(195, 25, 137) };
+
+// Playback position (MuseScore's playback cursor blue)
+const wxColour PLAY_CURSOR_COLOUR(51, 153, 255);
 
 const wxString APP_NAME = wxT("Composer");
 
@@ -137,6 +144,20 @@ public:
     std::function<void()> onViewChanged;
     //! Runs the action bound to a shortcut; false if none applies (the key is then passed on)
     std::function<bool(const wxString&)> onShortcut;
+    //! After a click changed the selection
+    std::function<void()> onSelectionChanged;
+
+    //! The playback position: a line through the system (hidden: visible false)
+    void setPlayCursor(bool visible, const noqt::PageRect& rect = noqt::PageRect())
+    {
+        if (visible == m_playCursorVisible && (!visible || (rect.page == m_playCursor.page && rect.x == m_playCursor.x
+                                                               && rect.y == m_playCursor.y))) {
+            return;
+        }
+        m_playCursorVisible = visible;
+        m_playCursor = rect;
+        Refresh(false);
+    }
 
     //! After an edit: pages are rendered again (their number may have changed); the view stays put
     void documentChanged()
@@ -378,6 +399,15 @@ private:
             dc.SetBrush(*wxTRANSPARENT_BRUSH);
             dc.DrawRectangle(c.x, c.y, c.width, c.height);
         }
+
+        // Playback: a bar through the system at the chord being played
+        if (m_playCursorVisible && m_playCursor.page < m_pageRects.size()) {
+            const wxRect page = m_pageRects[m_playCursor.page];
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(PLAY_CURSOR_COLOUR));
+            dc.DrawRectangle(page.x + static_cast<int>(m_playCursor.x * s) - 2, page.y + static_cast<int>(m_playCursor.y * s),
+                             4, static_cast<int>(m_playCursor.height * s));
+        }
     }
 
 public:
@@ -438,6 +468,9 @@ private:
         }
         Refresh();
         notify();
+        if (selected && onSelectionChanged) {
+            onSelectionChanged();
+        }
     }
 
     // Keys: named keys and Ctrl/Alt combinations arrive as EVT_KEY_DOWN, typed
@@ -516,6 +549,8 @@ private:
     std::vector<wxRect> m_pageRects; // virtual (unscrolled) pixel positions
     std::vector<wxBitmap> m_cache;   // rendered pages at m_zoom
     wxBitmap m_backBuffer;           // the view, painted off screen
+    bool m_playCursorVisible = false;
+    noqt::PageRect m_playCursor;
 
     DECLARE_EVENT_TABLE()
 };
@@ -540,12 +575,21 @@ const int ID_ACTION_FIRST = wxID_HIGHEST + 1000;
 const int ID_ACTION_LAST = wxID_HIGHEST + 1999;
 
 // Menus, in menu bar order; actions of a "Notes/..." category go in a submenu of Notes
-const wxChar* MENU_ORDER[] = { wxT("File"), wxT("Edit"), wxT("View"), wxT("Selection"), wxT("Notes"), wxT("Measures"), wxT("Help") };
+const wxChar* MENU_ORDER[] = { wxT("File"), wxT("Edit"), wxT("View"), wxT("Selection"), wxT("Notes"), wxT("Measures"), wxT("Play"), wxT("Help") };
 
 wxString shortcutsFilePath()
 {
     return wxStandardPaths::Get().GetUserDataDir() + wxFileName::GetPathSeparator() + wxT("shortcuts.txt");
 }
+
+//! Other settings (Play > Play Notes While Editing), beside the shortcuts
+wxString settingsFilePath()
+{
+    return wxStandardPaths::Get().GetUserDataDir() + wxFileName::GetPathSeparator() + wxT("settings.ini");
+}
+
+// While editing, a note sounds this long
+const double PREVIEW_SECONDS = 0.5;
 
 // Toolbar icons: glyphs of MuseScore's icon font (src/framework/ui/view/iconcodes.h)
 namespace icon {
@@ -660,6 +704,12 @@ public:
         : wxFrame(NULL, wxID_ANY, APP_NAME, wxDefaultPosition, wxSize(900, 1000))
     {
         m_lastDir = defaultScoresDir();
+        m_playTimer.SetOwner(this, ID_PLAY_TIMER);
+        {
+            wxFileConfig settings(wxEmptyString, wxEmptyString, settingsFilePath(), wxEmptyString, wxCONFIG_USE_LOCAL_FILE);
+            settings.Read(wxT("PlayWhileEditing"), &m_playWhileEditing, true);
+            settings.Read(wxT("JustIntonation"), &m_justIntonation, true);
+        }
 
         buildActions();
         m_keymap.setDefaults(m_actions);
@@ -711,6 +761,7 @@ public:
         SetSizer(sizer);
         m_canvas->onViewChanged = [this]() { updateStatus(); };
         m_canvas->onShortcut = [this](const wxString& s) { return runShortcut(s); };
+        m_canvas->onSelectionChanged = [this]() { playSelection(); };
         updateStatus();
         m_canvas->SetFocus();
     }
@@ -730,6 +781,7 @@ public:
             return false;
         }
 
+        stopPlaying();
         m_canvas->setDocument(nullptr);
         m_doc = std::move(doc);
         m_path = path;
@@ -886,6 +938,16 @@ private:
         cmd("delete-measures", wxT("Measures"), wxT("&Delete Selected Measures"), wxT("Delete the measures of the selection"),
             wxT("Ctrl+Delete"), noqt::Command::DeleteMeasures);
 
+        add("play", wxT("Play"), wxT("&Play / Stop"), wxT("Play from the selection (or the start), or stop playing"), wxT("Space"),
+            [this]() { togglePlay(false); }, hasScore);
+        add("play-from-start", wxT("Play"), wxT("Play from the &Start"), wxT("Play the score from the beginning"), wxT("Ctrl+Space"),
+            [this]() { stopPlaying(); togglePlay(true); }, hasScore);
+        add("play-while-editing", wxT("Play"), wxT("Play Notes While &Editing"),
+            wxT("Sound the notes entered, selected or changed"), wxT(""), [this]() { toggleSetting(m_playWhileEditing, wxT("PlayWhileEditing")); });
+        add("just-intonation", wxT("Play"), wxT("&Just Intonation"),
+            wxT("Tune each chord pure, as singers do, instead of in equal temperament"), wxT(""),
+            [this]() { toggleSetting(m_justIntonation, wxT("JustIntonation")); });
+
         add("about", wxT("Help"), wxT("&About ") + APP_NAME, wxT("About ") + APP_NAME, wxT(""), [this]() { onAbout(); });
 
         // Toggles: checked in the menus, pressed on the toolbar, as the score's
@@ -932,6 +994,8 @@ private:
             const std::string id = "voice-" + std::to_string(v + 1);
             decorate(id.c_str(), icon::VOICE_1 + static_cast<uint32_t>(v), [status, v]() { return status().voice == v; });
         }
+        action("play-while-editing").checked = [this]() { return m_playWhileEditing; };
+        action("just-intonation").checked = [this]() { return m_justIntonation; };
         action("toolbar-standard").checked = [this]() { return m_standardBar && m_standardBar->IsShown(); };
         action("toolbar-note-input").checked = [this]() { return m_noteInputBar && m_noteInputBar->IsShown(); };
 
@@ -1132,8 +1196,138 @@ private:
             return;
         }
         const size_t revision = m_doc->revision();
+        const std::vector<int> pitchesBefore = m_doc->selectedPitches();
+        const std::string selectionBefore = m_doc->selectionDescription();
         m_doc->execute(command);
         afterChange(m_doc->revision() != revision);
+        // Sound the notes when the selected notes changed: entered, moved to, re-pitched
+        if (m_doc->selectedPitches() != pitchesBefore || m_doc->selectionDescription() != selectionBefore) {
+            playSelection();
+        }
+    }
+
+    // --- Sound ----------------------------------------------------------------------
+
+    audio::Output& audioOutput()
+    {
+        if (!m_audio) {
+            m_audio = audio::Output::create();
+        }
+        return *m_audio;
+    }
+
+    //! The selected notes, briefly (Play Notes While Editing)
+    void playSelection()
+    {
+        if (!m_playWhileEditing || m_playing || !m_doc) {
+            return;
+        }
+        const std::vector<int> pitches = m_doc->selectedPitches();
+        if (pitches.empty()) {
+            return;
+        }
+        std::vector<audio::Tone> tones;
+        for (int pitch : pitches) {
+            audio::Tone t;
+            t.duration = PREVIEW_SECONDS;
+            t.pitch = pitch;
+            tones.push_back(t);
+        }
+        tune(tones);
+        audioOutput().play(audio::render(tones)); // no sound: no message while editing
+    }
+
+    void tune(std::vector<audio::Tone>& tones) const
+    {
+        if (m_justIntonation) {
+            audio::tuneJust(tones);
+        }
+    }
+
+    void togglePlay(bool fromStart)
+    {
+        if (m_playing) {
+            stopPlaying();
+            return;
+        }
+        if (!m_doc) {
+            return;
+        }
+        m_playback = m_doc->playback(fromStart);
+        if (m_playback.notes.empty()) {
+            SetStatusText(wxT("Nothing to play"), 0);
+            return;
+        }
+        std::vector<audio::Tone> tones;
+        tones.reserve(m_playback.notes.size());
+        for (const noqt::PlayNote& n : m_playback.notes) {
+            audio::Tone t;
+            t.start = n.start;
+            t.duration = n.duration;
+            t.pitch = n.pitch;
+            tones.push_back(t);
+        }
+        tune(tones);
+        wxBusyCursor busy;
+        if (!audioOutput().play(audio::render(tones))) {
+            const std::string error = audioOutput().error();
+            wxMessageBox(error.empty() ? wxString(wxT("The score can't be played.")) : fromUtf8(error), APP_NAME,
+                         wxOK | wxICON_WARNING, this);
+            return;
+        }
+        m_playing = true;
+        m_playTimer.Start(30);
+        updatePlayCursor();
+    }
+
+    void stopPlaying()
+    {
+        if (!m_playing) {
+            return;
+        }
+        m_playing = false;
+        m_playTimer.Stop();
+        audioOutput().stop();
+        m_canvas->setPlayCursor(false);
+    }
+
+    void updatePlayCursor()
+    {
+        const double t = audioOutput().position();
+        // the last chord started by now
+        const auto& positions = m_playback.positions;
+        auto it = std::upper_bound(positions.begin(), positions.end(), t,
+                                   [](double time, const noqt::PlayPosition& p) { return time < p.time; });
+        if (it == positions.begin()) {
+            return;
+        }
+        --it;
+        m_canvas->setPlayCursor(true, it->cursor);
+        noqt::PageRect view = it->cursor;
+        view.width = 1.0;
+        m_canvas->showRect(view);
+    }
+
+    void OnPlayTimer(wxTimerEvent&)
+    {
+        if (!m_playing) {
+            return;
+        }
+        if (!audioOutput().isPlaying()) {
+            stopPlaying();
+            return;
+        }
+        updatePlayCursor();
+    }
+
+    //! Switches an on/off setting, remembered in settings.ini
+    void toggleSetting(bool& setting, const wxString& key)
+    {
+        setting = !setting;
+        wxFileName::Mkdir(wxStandardPaths::Get().GetUserDataDir(), 0777, wxPATH_MKDIR_FULL);
+        wxFileConfig settings(wxEmptyString, wxEmptyString, settingsFilePath(), wxEmptyString, wxCONFIG_USE_LOCAL_FILE);
+        settings.Write(key, setting);
+        settings.Flush();
     }
 
     void undoRedo(bool undo)
@@ -1147,6 +1341,9 @@ private:
     //! the note input position in view
     void afterChange(bool scoreChanged)
     {
+        if (scoreChanged) {
+            stopPlaying(); // what is playing is no longer the score
+        }
         if (scoreChanged) {
             m_canvas->documentChanged();
         } else {
@@ -1265,6 +1462,7 @@ private:
             wxMessageBox(wxT("Can't create the score\n\n") + fromUtf8(error), APP_NAME, wxOK | wxICON_ERROR, this);
             return;
         }
+        stopPlaying();
         m_canvas->setDocument(nullptr);
         m_doc = std::move(doc);
         m_path.clear(); // File > Save asks for a name
@@ -1309,6 +1507,7 @@ private:
         if (!confirmDiscard()) {
             return;
         }
+        stopPlaying();
         m_canvas->setDocument(nullptr);
         m_doc.reset();
         m_path.clear();
@@ -1322,6 +1521,7 @@ private:
             event.Veto();
             return;
         }
+        stopPlaying();
         Destroy();
     }
 
@@ -1410,6 +1610,12 @@ private:
     void OnZoomSelected(wxCommandEvent& e) { applyZoomText(e.GetString()); m_canvas->SetFocus(); }
     void OnZoomEntered(wxCommandEvent&) { applyZoomText(m_zoomCombo->GetValue()); m_canvas->SetFocus(); }
 
+    std::unique_ptr<audio::Output> m_audio; // opened when first needed
+    noqt::Playback m_playback;
+    bool m_playing = false;
+    bool m_playWhileEditing = true;
+    bool m_justIntonation = true;
+    wxTimer m_playTimer;
     ScoreCanvas* m_canvas = nullptr;
     wxToolBar* m_standardBar = nullptr;
     wxToolBar* m_noteInputBar = nullptr;
@@ -1429,6 +1635,7 @@ BEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_CLOSE(MainFrame::OnCloseWindow)
     EVT_COMBOBOX(ID_ZOOM_COMBO, MainFrame::OnZoomSelected)
     EVT_TEXT_ENTER(ID_ZOOM_COMBO, MainFrame::OnZoomEntered)
+    EVT_TIMER(ID_PLAY_TIMER, MainFrame::OnPlayTimer)
 END_EVENT_TABLE()
 
 // --- App -------------------------------------------------------------------

@@ -22,6 +22,7 @@
 
 #include "noqtengine.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -45,6 +46,7 @@
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/note.h"
 #include "engraving/dom/rest.h"
+#include "engraving/dom/repeatlist.h"
 #include "engraving/dom/tie.h"
 #include "engraving/dom/box.h"
 #include "engraving/dom/part.h"
@@ -989,6 +991,110 @@ noqt::InputStatus noqt::Document::inputStatus() const
         status.tie = status.tie && n->tieFor() != nullptr;
     }
     return status;
+}
+
+noqt::Playback noqt::Document::playback(bool fromStart) const
+{
+    Playback pb;
+    MasterScore* score = m->score;
+    const RepeatList& repeats = score->repeatList(true); // repeats played out
+
+    // Start: the first time the selection's tick is played
+    const int startTick = !fromStart && !score->selection().isNone() ? score->selection().tickStart().ticks() : 0;
+    int startUtick = 0;
+    for (const RepeatSegment* rs : repeats) {
+        if (startTick >= rs->tick && startTick < rs->endTick()) {
+            startUtick = startTick + rs->utick - rs->tick;
+            break;
+        }
+    }
+    const double t0 = repeats.utick2utime(startUtick);
+
+    for (const RepeatSegment* rs : repeats) {
+        const int offset = rs->utick - rs->tick; // tick -> utick in this pass
+        for (const Measure* measure : rs->measureList()) {
+            const System* system = measure->system();
+            for (const Segment* seg = measure->first(SegmentType::ChordRest); seg; seg = seg->next(SegmentType::ChordRest)) {
+                const int utick = seg->tick().ticks() + offset;
+                if (utick < startUtick) {
+                    continue;
+                }
+                const double time = repeats.utick2utime(utick) - t0;
+                bool hasChordRest = false;
+                for (track_idx_t track = 0; track < score->ntracks(); ++track) {
+                    const EngravingItem* e = seg->element(track);
+                    if (!e || !e->isChordRest()) {
+                        continue;
+                    }
+                    hasChordRest = true;
+                    if (!e->isChord()) {
+                        continue;
+                    }
+                    for (const Note* note : toChord(e)->notes()) {
+                        // tied notes sound once, from the first (unless playback starts in the tie)
+                        if (!note->play() || (note->tieBack() && utick > startUtick)) {
+                            continue;
+                        }
+                        const Chord* last = note->lastTiedNote()->chord();
+                        const int endTick = std::min(last->tick().ticks() + last->actualTicks().ticks(), rs->endTick());
+                        const double end = repeats.utick2utime(endTick + offset) - t0;
+                        PlayNote n;
+                        n.start = time;
+                        n.duration = std::max(0.0, end - time);
+                        n.pitch = note->ppitch();
+                        n.staff = static_cast<int>(track2staff(track));
+                        n.voice = static_cast<int>(track2voice(track));
+                        pb.notes.push_back(n);
+                        pb.length = std::max(pb.length, end);
+                    }
+                }
+                // The cursor: a line through the system at the chord
+                if (hasChordRest && system && !system->staves().empty()) {
+                    const size_t pi = pageIndex(score, system->page());
+                    if (pi != SIZE_MAX) {
+                        const staff_idx_t lastStaff = system->staves().size() - 1;
+                        const double sp = score->style().spatium();
+                        const double top = system->staffYpage(0) - sp;
+                        const double bottom = system->staffYpage(lastStaff) + score->staff(lastStaff)->staffHeight(seg->tick()) + sp;
+                        PlayPosition p;
+                        p.time = time;
+                        p.cursor = { pi, seg->pageX(), top, 0.0, bottom - top };
+                        pb.positions.push_back(p);
+                    }
+                }
+            }
+        }
+    }
+    std::stable_sort(pb.positions.begin(), pb.positions.end(),
+                     [](const PlayPosition& a, const PlayPosition& b) { return a.time < b.time; });
+    return pb;
+}
+
+std::vector<int> noqt::Document::selectedPitches() const
+{
+    std::vector<int> pitches;
+    const Selection& sel = m->score->selection();
+    if (sel.isNone() || sel.isRange()) {
+        return pitches;
+    }
+    // the whole chord of each selected note (as MuseScore's "Play chord when editing")
+    std::vector<const Chord*> chords;
+    for (const EngravingItem* e : sel.elements()) {
+        if (!e->isNote()) {
+            continue;
+        }
+        const Chord* chord = toNote(e)->chord();
+        if (std::find(chords.begin(), chords.end(), chord) != chords.end()) {
+            continue;
+        }
+        chords.push_back(chord);
+        for (const Note* n : chord->notes()) {
+            if (n->play()) {
+                pitches.push_back(n->ppitch());
+            }
+        }
+    }
+    return pitches;
 }
 
 std::string noqt::resourcePath(const std::string& relative)
