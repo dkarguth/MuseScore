@@ -44,6 +44,8 @@
 #include "engraving/compat/scoreaccess.h"
 #include "engraving/dom/masterscore.h"
 #include "engraving/dom/note.h"
+#include "engraving/dom/rest.h"
+#include "engraving/dom/tie.h"
 #include "engraving/dom/box.h"
 #include "engraving/dom/part.h"
 #include "engraving/dom/factory.h"
@@ -584,6 +586,23 @@ bool isVoiceCommand(noqt::Command c)
     return c >= noqt::Command::Voice1 && c <= noqt::Command::Voice4;
 }
 
+//! Note input toolbar commands: with nothing selected they start note input, as
+//! MuseScore's (NotationActionController::padNote, toggleAccidental)
+bool startsNoteInput(noqt::Command c)
+{
+    switch (c) {
+    case noqt::Command::Dot:
+    case noqt::Command::Rest:
+    case noqt::Command::Sharp:
+    case noqt::Command::Flat:
+    case noqt::Command::Natural:
+        return true;
+    default:
+        break;
+    }
+    return isDurationCommand(c);
+}
+
 Pad durationPad(noqt::Command c)
 {
     switch (c) {
@@ -642,8 +661,9 @@ bool noqt::Document::canExecute(Command command) const
     default:
         break;
     }
-    // Letters start note input if needed, from the selection or the start of the score
-    return isNoteCommand(command) || active;
+    // Letters (and toolbar commands) start note input if needed, from the
+    // selection or the start of the score
+    return isNoteCommand(command) || startsNoteInput(command) || active;
 }
 
 bool noqt::Document::execute(Command command)
@@ -701,6 +721,10 @@ bool noqt::Document::execute(Command command)
         edit();
         score->endCmd();
     };
+
+    if (startsNoteInput(command) && !is.noteEntryMode() && score->selection().isNone() && !startNoteInput()) {
+        return false;
+    }
 
     switch (command) {
     case Command::NextChord: score->move(u"next-chord");
@@ -886,6 +910,145 @@ std::string noqt::Document::inputStateDescription() const
         s += ", rest";
     }
     return s;
+}
+
+noqt::InputStatus noqt::Document::inputStatus() const
+{
+    // as NoteInputBarModel::updateState
+    InputStatus status;
+    const MasterScore* score = m->score;
+    const InputState& is = score->inputState();
+    const Selection& sel = score->selection();
+    status.noteInput = is.noteEntryMode();
+
+    static const std::map<DurationType, Command> durations = {
+        { DurationType::V_BREVE, Command::DurationBreve }, { DurationType::V_WHOLE, Command::Duration1 },
+        { DurationType::V_HALF, Command::Duration2 }, { DurationType::V_QUARTER, Command::Duration4 },
+        { DurationType::V_EIGHTH, Command::Duration8 }, { DurationType::V_16TH, Command::Duration16 },
+        { DurationType::V_32ND, Command::Duration32 }, { DurationType::V_64TH, Command::Duration64 },
+    };
+    auto chordRestOf = [](const EngravingItem* e) -> const ChordRest* {
+        if (e->isNote()) {
+            return toNote(e)->chord();
+        }
+        return e->isChordRest() ? toChordRest(e) : nullptr;
+    };
+
+    DurationType type = DurationType::V_INVALID;
+    if (status.noteInput) {
+        type = is.duration().type();
+        status.rest = is.rest();
+        status.voice = static_cast<int>(is.voice());
+    } else if (!sel.isNone()) {
+        bool first = true;
+        bool allRests = !sel.isRange();
+        for (const EngravingItem* e : sel.elements()) {
+            const int voice = static_cast<int>(e->voice());
+            if (first || status.voice == voice) {
+                status.voice = voice;
+            } else {
+                status.voice = -1;
+            }
+            allRests = allRests && e->isRest();
+            const ChordRest* cr = chordRestOf(e);
+            if (!cr || sel.isRange()) {
+                first = false;
+                continue;
+            }
+            if (first) {
+                type = cr->durationType().type();
+            } else if (type != cr->durationType().type()) {
+                type = DurationType::V_INVALID;
+            }
+            first = false;
+        }
+        status.rest = allRests && !sel.elements().empty();
+    }
+    auto it = durations.find(type);
+    if (it != durations.end()) {
+        status.hasDuration = true;
+        status.duration = it->second;
+        status.dots = is.duration().dots();
+    }
+
+    switch (is.accidentalType()) {
+    case AccidentalType::SHARP: status.accidental = InputStatus::Accidental::Sharp;
+        break;
+    case AccidentalType::FLAT: status.accidental = InputStatus::Accidental::Flat;
+        break;
+    case AccidentalType::NATURAL: status.accidental = InputStatus::Accidental::Natural;
+        break;
+    default:
+        break;
+    }
+
+    // as NoteInputBarModel::updateTieState
+    const std::vector<Note*> notes = sel.noteList();
+    status.tie = !notes.empty();
+    for (const Note* n : notes) {
+        status.tie = status.tie && n->tieFor() != nullptr;
+    }
+    return status;
+}
+
+std::string noqt::resourcePath(const std::string& relative)
+{
+    const std::string root = g_resourceRoot.empty() ? std::string(MU_SOURCE_ROOT) : g_resourceRoot;
+    return root + "/" + relative;
+}
+
+bool noqt::renderGlyph(const std::string& fontPath, uint32_t codepoint, int pixelSize, int box, std::vector<uint8_t>& coverage)
+{
+    // One face per font file, kept for the life of the process
+    static FT_Library library = nullptr;
+    static std::map<std::string, FT_Face> faces;
+    coverage.assign(static_cast<size_t>(box) * static_cast<size_t>(box), 0);
+    if (!library && FT_Init_FreeType(&library) != 0) {
+        library = nullptr;
+        return false;
+    }
+    FT_Face& face = faces[fontPath];
+    if (!face && FT_New_Face(library, fontPath.c_str(), 0, &face) != 0) {
+        face = nullptr;
+        return false;
+    }
+    const FT_UInt index = FT_Get_Char_Index(face, codepoint);
+    if (index == 0) {
+        return false;
+    }
+    // Scale down until the ink fits the box
+    for (int size = pixelSize; size >= 4; --size) {
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(size));
+        if (FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) != 0 || FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) {
+            return false;
+        }
+        // Placed as Qt draws centred text: the advance centred across, the line
+        // (ascender to descender) centred down, so glyphs of a set (the note
+        // values) line up with each other
+        const FT_GlyphSlot g = face->glyph;
+        const FT_Bitmap& bm = g->bitmap;
+        const int w = static_cast<int>(bm.width);
+        const int h = static_cast<int>(bm.rows);
+        const int ascender = static_cast<int>(face->size->metrics.ascender >> 6);
+        const int lineHeight = static_cast<int>((face->size->metrics.ascender - face->size->metrics.descender) >> 6);
+        const int advance = static_cast<int>(g->advance.x >> 6);
+        const int x0 = (box - advance) / 2 + g->bitmap_left;
+        const int y0 = (box - lineHeight) / 2 + ascender - g->bitmap_top;
+        if ((x0 < 0 || y0 < 0 || x0 + w > box || y0 + h > box) && size > 4) {
+            continue;
+        }
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const int tx = x0 + x;
+                const int ty = y0 + y;
+                if (tx >= 0 && ty >= 0 && tx < box && ty < box) {
+                    coverage[static_cast<size_t>(ty * box + tx)] = bm.buffer[y * bm.pitch + x];
+                }
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 size_t noqt::Document::revision() const

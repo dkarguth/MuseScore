@@ -38,4 +38,13 @@ for my $qrc (@qrcs) {
         $count++;
     }
 }
-print "resources: $count files from " . scalar(@qrcs) . " .qrc files\n";
+
+# The composer's own: the toolbar icon font and the built-in SATB template (File > New)
+my @extra = ("$root/src/framework/ui/data/MusescoreIcon.ttf",
+             grep { -f } glob("$root/share/templates/02-Choral/04-SATB_Closed_Score/*"));
+for my $file (@extra) {
+    -f $file or die "missing $file\n";
+    copy_file($file);
+    $count++;
+}
+print "resources: $count files from " . scalar(@qrcs) . " .qrc files and the composer's own\n";

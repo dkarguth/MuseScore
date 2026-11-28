@@ -50,5 +50,5 @@ perl -e '
     }
 ' "$STAGE" "$FIRST"
 
-genisoimage -quiet -J -joliet-long -R -V "HYMNVIEW_$(echo "$ARCH" | tr a-z A-Z)" -o "$ISO" "$STAGE"
+genisoimage -quiet -J -joliet-long -R -V "COMPOSER_$(echo "$ARCH" | tr a-z A-Z)" -o "$ISO" "$STAGE"
 echo "$ISO ($(du -h "$ISO" | cut -f1))"

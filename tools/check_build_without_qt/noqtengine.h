@@ -129,6 +129,31 @@ struct NewScoreOptions {
 //! A template's key and time signature (from its first measure), as defaults for a new score
 bool readTemplateDefaults(const std::string& templatePath, NewScoreOptions& options, std::string& error);
 
+//! What a note input toolbar shows pressed, as MuseScore's: in note input, the
+//! input state; otherwise what the selection has in common
+struct InputStatus {
+    bool noteInput = false;
+    Command duration = Command::Duration4;
+    bool hasDuration = false;   // false: none in common (or nothing selected)
+    int dots = 0;
+    enum class Accidental {
+        None, Sharp, Flat, Natural,
+    };
+    Accidental accidental = Accidental::None;
+    bool rest = false;          // only rests selected (in note input: rest mode)
+    bool tie = false;           // the selected notes are all tied to the next
+    int voice = -1;             // 0-3; -1: none in common
+};
+
+//! A file among the engine's resources, by its path in the source tree
+//! (e.g. "src/framework/ui/data/MusescoreIcon.ttf")
+std::string resourcePath(const std::string& relative);
+
+//! Renders one glyph of a font file as 8-bit coverage (0 = transparent), its ink
+//! centred in a box x box square, at pixelSize (scaled down to fit if needed).
+//! For toolbar icons from MuseScore's icon font.
+bool renderGlyph(const std::string& fontPath, uint32_t codepoint, int pixelSize, int box, std::vector<uint8_t>& coverage);
+
 //! Where the next note goes in note input, drawn by the UI
 struct InputCursor {
     bool visible = false;
@@ -175,6 +200,7 @@ public:
     InputCursor inputCursor() const;
     //! e.g. "Quarter, voice 1, sharp"
     std::string inputStateDescription() const;
+    InputStatus inputStatus() const;
 
     //! Changes whenever the score changed and the pages were painted again
     size_t revision() const;

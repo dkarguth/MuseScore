@@ -44,6 +44,8 @@ for exe in score_layout_noqt composer; do
 done
 # The engine's resources, laid out like the source tree (see noqt::EngineOptions)
 perl "$WIN2K_DIR/copy-resources.pl" "$MU_ROOT" "$DIST/resources"
+# Double-click to run (Windows has no Caladea, which the scores' texts use)
+printf '@echo off\r\nstart "" "%%~dp0composer.exe" --substitute "Caladea=Times New Roman" %%*\r\n' > "$DIST/run-composer.bat"
 
 "$WIN2K_DIR/check-imports.sh" "$DIST/composer.exe" "$DIST/score_layout_noqt.exe"
 echo "packaged in $DIST ($(du -sh "$DIST" | cut -f1))"

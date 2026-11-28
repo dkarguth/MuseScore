@@ -53,6 +53,8 @@ struct Action {
     bool inMenu = true;
     std::function<void()> run;
     std::function<bool()> enabled; // null: always
+    std::function<bool()> checked; // null: not a toggle; else shown checked/pressed when true
+    uint32_t icon = 0;        // toolbar icon: a code point of MuseScore's icon font (0: none)
     int menuId = wxID_ANY;    // set when menus are built
 };
 

@@ -295,13 +295,35 @@ private:
         return m_cache[i];
     }
 
+    // Painted off screen, then copied to the window in one go: Windows doesn't
+    // buffer windows, so painting on screen showed the background and the page
+    // shadows while the pages were being rendered (a dark flash on every edit)
     void OnPaint(wxPaintEvent&)
     {
-        wxPaintDC dc(this);
-        DoPrepareDC(dc);
-
+        wxPaintDC screen(this);
+        const wxSize cs = GetClientSize();
+        if (cs.x <= 0 || cs.y <= 0) {
+            return;
+        }
+        if (!m_backBuffer.IsOk() || m_backBuffer.GetWidth() < cs.x || m_backBuffer.GetHeight() < cs.y) {
+            m_backBuffer = wxBitmap(cs.x, cs.y);
+        }
+        wxMemoryDC dc;
+        dc.SelectObject(m_backBuffer);
+        int vx, vy;
+        CalcUnscrolledPosition(0, 0, &vx, &vy);
+        // (cleared before the origin moves: wxMSW clears from the logical origin)
         dc.SetBackground(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_APPWORKSPACE)));
         dc.Clear();
+        dc.SetDeviceOrigin(-vx, -vy); // draw in virtual (unscrolled) coordinates
+        paintScore(dc);
+        dc.SetDeviceOrigin(0, 0);
+        screen.Blit(0, 0, cs.x, cs.y, &dc, 0, 0);
+        dc.SelectObject(wxNullBitmap);
+    }
+
+    void paintScore(wxDC& dc)
+    {
         if (!m_doc) {
             return;
         }
@@ -493,6 +515,7 @@ private:
     bool m_paletteMode = false; // pages rendered for a 256-colour display
     std::vector<wxRect> m_pageRects; // virtual (unscrolled) pixel positions
     std::vector<wxBitmap> m_cache;   // rendered pages at m_zoom
+    wxBitmap m_backBuffer;           // the view, painted off screen
 
     DECLARE_EVENT_TABLE()
 };
@@ -523,6 +546,111 @@ wxString shortcutsFilePath()
 {
     return wxStandardPaths::Get().GetUserDataDir() + wxFileName::GetPathSeparator() + wxT("shortcuts.txt");
 }
+
+// Toolbar icons: glyphs of MuseScore's icon font (src/framework/ui/view/iconcodes.h)
+namespace icon {
+const uint32_t EDIT = 0xEF63;           // note input (a pen)
+const uint32_t NOTE_WHOLE_DOUBLE = 0xF365;
+const uint32_t NOTE_WHOLE = 0xF366;
+const uint32_t NOTE_HALF = 0xF367;
+const uint32_t NOTE_QUARTER = 0xF368;
+const uint32_t NOTE_8TH = 0xF369;
+const uint32_t NOTE_16TH = 0xF36A;
+const uint32_t NOTE_32ND = 0xF36B;
+const uint32_t NOTE_64TH = 0xF36C;
+const uint32_t REST = 0xF371;
+const uint32_t NOTE_DOTTED = 0xF372;
+const uint32_t NOTE_TIE = 0xF373;
+const uint32_t SHARP = 0xF386;
+const uint32_t NATURAL = 0xF387;
+const uint32_t FLAT = 0xF388;
+const uint32_t VOICE_1 = 0xF391;        // VOICE_2-4 follow
+}
+
+// Icons are drawn at this size (the icon font's design size) in a square bitmap
+const int ICON_PIXELS = 16;
+const int ICON_BOX = 20;
+
+const long TOOLBAR_STYLE = wxTB_HORIZONTAL | wxTB_FLAT | wxTB_NODIVIDER | wxTB_NOALIGN;
+
+//! A toolbar icon, and its disabled form, from a glyph of the icon font.
+//! Windows (wx 2.8 on Windows 2000 has no alpha in toolbars): drawn on the button
+//! face colour, with a mask; the disabled form is embossed, as classic Windows
+//! greys out icons. Elsewhere: alpha.
+void makeIcon(uint32_t code, const wxColour& colour, bool paletteMode, wxBitmap& normal, wxBitmap& disabled)
+{
+    static const wxString fontPath = fromUtf8(noqt::resourcePath("src/framework/ui/data/MusescoreIcon.ttf"));
+    std::vector<uint8_t> coverage;
+    noqt::renderGlyph(toUtf8(fontPath), code, ICON_PIXELS, ICON_BOX, coverage); // missing: an empty icon
+    if (paletteMode) {
+        // no anti-aliasing: blended colours aren't in a 256-colour palette
+        for (uint8_t& c : coverage) {
+            c = c >= 128 ? 255 : 0;
+        }
+    }
+    auto at = [&coverage](int x, int y) -> int {
+        return x < 0 || y < 0 || x >= ICON_BOX || y >= ICON_BOX ? 0 : coverage[static_cast<size_t>(y * ICON_BOX + x)];
+    };
+
+#ifdef __WXMSW__
+    const wxColour face = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
+    const unsigned char MASK_R = 255, MASK_G = 0, MASK_B = 255;
+    // layers: (colour, dx, dy, threshold): painted in order over the button face
+    struct Layer {
+        wxColour colour;
+        int dx, dy;
+        bool solid;
+    };
+    auto paint = [&](const std::vector<Layer>& layers) {
+        wxImage img(ICON_BOX, ICON_BOX, false);
+        for (int y = 0; y < ICON_BOX; ++y) {
+            for (int x = 0; x < ICON_BOX; ++x) {
+                double r = face.Red(), g = face.Green(), b = face.Blue();
+                bool ink = false;
+                for (const Layer& l : layers) {
+                    int a = at(x - l.dx, y - l.dy);
+                    if (l.solid) {
+                        a = a >= 96 ? 255 : 0;
+                    }
+                    if (a == 0) {
+                        continue;
+                    }
+                    ink = true;
+                    const double t = a / 255.0;
+                    r = r * (1 - t) + l.colour.Red() * t;
+                    g = g * (1 - t) + l.colour.Green() * t;
+                    b = b * (1 - t) + l.colour.Blue() * t;
+                }
+                if (ink) {
+                    img.SetRGB(x, y, static_cast<unsigned char>(r + 0.5), static_cast<unsigned char>(g + 0.5),
+                               static_cast<unsigned char>(b + 0.5));
+                } else {
+                    img.SetRGB(x, y, MASK_R, MASK_G, MASK_B);
+                }
+            }
+        }
+        img.SetMaskColour(MASK_R, MASK_G, MASK_B);
+        return wxBitmap(img);
+    };
+    normal = paint({ { colour, 0, 0, false } });
+    disabled = paint({ { wxSystemSettings::GetColour(wxSYS_COLOUR_3DHIGHLIGHT), 1, 1, true },
+                       { wxSystemSettings::GetColour(wxSYS_COLOUR_3DSHADOW), 0, 0, true } });
+#else
+    auto paint = [&](const wxColour& c, double opacity) {
+        wxImage img(ICON_BOX, ICON_BOX, false);
+        img.InitAlpha();
+        for (int y = 0; y < ICON_BOX; ++y) {
+            for (int x = 0; x < ICON_BOX; ++x) {
+                img.SetRGB(x, y, c.Red(), c.Green(), c.Blue());
+                img.SetAlpha(x, y, static_cast<unsigned char>(at(x, y) * opacity + 0.5));
+            }
+        }
+        return wxBitmap(img);
+    };
+    normal = paint(colour, 1.0);
+    disabled = paint(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT), 0.6);
+#endif
+}
 }
 
 class MainFrame : public wxFrame
@@ -542,12 +670,21 @@ public:
 
         buildMenus();
 
-        wxToolBar* tb = CreateToolBar(wxTB_HORIZONTAL | wxTB_FLAT);
-        tb->AddTool(action("open").menuId, wxT("Open"), wxArtProvider::GetBitmap(wxART_FILE_OPEN, wxART_TOOLBAR), wxT("Open score"));
-        tb->AddTool(action("save").menuId, wxT("Save"), wxArtProvider::GetBitmap(wxART_FILE_SAVE, wxART_TOOLBAR), wxT("Save score"));
+        // Toolbars, one per row above the score (in the sizer, not the frame's
+        // own toolbar, so View > Toolbars can hide each)
+        wxToolBar* tb = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, TOOLBAR_STYLE);
+        m_standardBar = tb;
+        auto artTool = [this, tb](const char* id, const wxArtID& art) {
+            const Action& a = action(id);
+            tb->AddTool(a.menuId, shortcuts::plainLabel(a.label), wxArtProvider::GetBitmap(art, wxART_TOOLBAR), wxNullBitmap,
+                        wxITEM_NORMAL, toolTip(a), helpText(a));
+        };
+        artTool("new", wxART_NEW);
+        artTool("open", wxART_FILE_OPEN);
+        artTool("save", wxART_FILE_SAVE);
         tb->AddSeparator();
-        tb->AddTool(action("undo").menuId, wxT("Undo"), wxArtProvider::GetBitmap(wxART_UNDO, wxART_TOOLBAR), wxT("Undo"));
-        tb->AddTool(action("redo").menuId, wxT("Redo"), wxArtProvider::GetBitmap(wxART_REDO, wxART_TOOLBAR), wxT("Redo"));
+        artTool("undo", wxART_UNDO);
+        artTool("redo", wxART_REDO);
         tb->AddSeparator();
         m_zoomCombo = new wxComboBox(tb, ID_ZOOM_COMBO, wxEmptyString, wxDefaultPosition, wxSize(110, -1),
                                      0, NULL, wxCB_DROPDOWN | wxTE_PROCESS_ENTER);
@@ -560,11 +697,18 @@ public:
         tb->AddControl(m_zoomCombo);
         tb->Realize();
 
+        m_noteInputBar = buildNoteInputBar();
+
         const int widths[] = { -1, 190, 80 };
         CreateStatusBar(3);
         SetStatusWidths(3, widths);
 
         m_canvas = new ScoreCanvas(this);
+        wxBoxSizer* sizer = new wxBoxSizer(wxVERTICAL);
+        sizer->Add(m_standardBar, 0, wxEXPAND);
+        sizer->Add(m_noteInputBar, 0, wxEXPAND);
+        sizer->Add(m_canvas, 1, wxEXPAND);
+        SetSizer(sizer);
         m_canvas->onViewChanged = [this]() { updateStatus(); };
         m_canvas->onShortcut = [this](const wxString& s) { return runShortcut(s); };
         updateStatus();
@@ -650,6 +794,10 @@ private:
             [this]() { m_canvas->setZoom(0, ScoreCanvas::Fit::Width); });
         add("fit-page", wxT("View"), wxT("&Whole Page"), wxT("Fit the whole page in the window"), wxT(""),
             [this]() { m_canvas->setZoom(0, ScoreCanvas::Fit::Page); });
+        add("toolbar-standard", wxT("View/Toolbars"), wxT("&Standard"), wxT("Show or hide the standard toolbar"), wxT(""),
+            [this]() { toggleBar(m_standardBar); });
+        add("toolbar-note-input", wxT("View/Toolbars"), wxT("&Note Input"), wxT("Show or hide the note input toolbar"), wxT(""),
+            [this]() { toggleBar(m_noteInputBar); });
 
         cmd("next-chord", wxT("Selection"), wxT("&Next Chord"), wxT("Select the next note or rest"), wxT("Right"),
             noqt::Command::NextChord);
@@ -740,6 +888,53 @@ private:
 
         add("about", wxT("Help"), wxT("&About ") + APP_NAME, wxT("About ") + APP_NAME, wxT(""), [this]() { onAbout(); });
 
+        // Toggles: checked in the menus, pressed on the toolbar, as the score's
+        // input state (or selection) says
+        auto status = [this]() { return m_doc ? m_doc->inputStatus() : noqt::InputStatus(); };
+        auto decorate = [this](const char* id, uint32_t code, std::function<bool()> checked) {
+            Action& a = action(id);
+            a.icon = code;
+            a.checked = std::move(checked);
+        };
+        decorate("note-input", icon::EDIT, [status]() { return status().noteInput; });
+        const struct {
+            const char* id;
+            uint32_t code;
+            noqt::Command command;
+        } durations[] = {
+            { "duration-64", icon::NOTE_64TH, noqt::Command::Duration64 },
+            { "duration-32", icon::NOTE_32ND, noqt::Command::Duration32 },
+            { "duration-16", icon::NOTE_16TH, noqt::Command::Duration16 },
+            { "duration-8", icon::NOTE_8TH, noqt::Command::Duration8 },
+            { "duration-4", icon::NOTE_QUARTER, noqt::Command::Duration4 },
+            { "duration-2", icon::NOTE_HALF, noqt::Command::Duration2 },
+            { "duration-1", icon::NOTE_WHOLE, noqt::Command::Duration1 },
+            { "duration-breve", icon::NOTE_WHOLE_DOUBLE, noqt::Command::DurationBreve },
+        };
+        for (const auto& d : durations) {
+            const noqt::Command c = d.command;
+            decorate(d.id, d.code, [status, c]() {
+                const noqt::InputStatus s = status();
+                return s.hasDuration && s.duration == c;
+            });
+        }
+        decorate("dot", icon::NOTE_DOTTED, [status]() {
+            const noqt::InputStatus s = status();
+            return s.hasDuration && s.dots == 1;
+        });
+        decorate("rest", icon::REST, [status]() { return status().rest; });
+        using Acc = noqt::InputStatus::Accidental;
+        decorate("flat", icon::FLAT, [status]() { return status().accidental == Acc::Flat; });
+        decorate("natural", icon::NATURAL, [status]() { return status().accidental == Acc::Natural; });
+        decorate("sharp", icon::SHARP, [status]() { return status().accidental == Acc::Sharp; });
+        decorate("tie", icon::NOTE_TIE, [status]() { return status().tie; });
+        for (int v = 0; v < 4; ++v) {
+            const std::string id = "voice-" + std::to_string(v + 1);
+            decorate(id.c_str(), icon::VOICE_1 + static_cast<uint32_t>(v), [status, v]() { return status().voice == v; });
+        }
+        action("toolbar-standard").checked = [this]() { return m_standardBar && m_standardBar->IsShown(); };
+        action("toolbar-note-input").checked = [this]() { return m_noteInputBar && m_noteInputBar->IsShown(); };
+
         for (size_t i = 0; i < m_actions.size(); ++i) {
             m_actions[i].menuId = ID_ACTION_FIRST + static_cast<int>(i);
         }
@@ -793,7 +988,11 @@ private:
                     menu->AppendSeparator();
                 }
             }
-            menu->Append(a.menuId, a.label, helpText(a));
+            if (a.checked) {
+                menu->AppendCheckItem(a.menuId, a.label, helpText(a));
+            } else {
+                menu->Append(a.menuId, a.label, helpText(a));
+            }
         }
         wxMenuBar* bar = new wxMenuBar;
         for (const wxChar* name : MENU_ORDER) {
@@ -802,12 +1001,69 @@ private:
         SetMenuBar(bar);
     }
 
+    //! Toolbar tooltip: the label and the first shortcut, as MuseScore's ("Quarter note (5)")
+    wxString toolTip(const Action& a) const
+    {
+        const std::vector<wxString> keys = m_keymap.shortcutsFor(a.id);
+        const wxString label = shortcuts::plainLabel(a.label);
+        return keys.empty() ? label : label + wxT(" (") + keys.front() + wxT(")");
+    }
+
+    //! MuseScore's note input toolbar: note input, durations, dot, rest, accidentals, tie, voices
+    wxToolBar* buildNoteInputBar()
+    {
+        wxToolBar* bar = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, TOOLBAR_STYLE);
+        bar->SetToolBitmapSize(wxSize(ICON_BOX, ICON_BOX));
+        const bool paletteMode = g_forcePaletteMode || wxDisplayDepth() <= 8;
+        auto tool = [this, bar, paletteMode](const char* id, const wxColour& colour) {
+            const Action& a = action(id);
+            wxBitmap normal, disabled;
+            makeIcon(a.icon, colour, paletteMode, normal, disabled);
+            bar->AddTool(a.menuId, shortcuts::plainLabel(a.label), normal, disabled, a.checked ? wxITEM_CHECK : wxITEM_NORMAL,
+                         toolTip(a), helpText(a));
+        };
+        const wxColour ink = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+        tool("note-input", ink);
+        bar->AddSeparator();
+        for (const char* id : { "duration-64", "duration-32", "duration-16", "duration-8", "duration-4", "duration-2", "duration-1",
+                                "duration-breve" }) {
+            tool(id, ink);
+        }
+        bar->AddSeparator();
+        tool("dot", ink);
+        tool("rest", ink);
+        bar->AddSeparator();
+        tool("flat", ink);
+        tool("natural", ink);
+        tool("sharp", ink);
+        bar->AddSeparator();
+        tool("tie", ink);
+        bar->AddSeparator();
+        for (int v = 0; v < 4; ++v) {
+            tool(("voice-" + std::to_string(v + 1)).c_str(), VOICE_COLOURS[v]);
+        }
+        bar->Realize();
+        return bar;
+    }
+
+    void toggleBar(wxToolBar* bar)
+    {
+        bar->Show(!bar->IsShown());
+        Layout();
+    }
+
     //! After the shortcuts changed
     void updateMenuHelp()
     {
         for (const Action& a : m_actions) {
             if (a.inMenu) {
                 GetMenuBar()->SetHelpString(a.menuId, helpText(a));
+            }
+            for (wxToolBar* bar : { m_standardBar, m_noteInputBar }) {
+                if (bar->FindById(a.menuId)) {
+                    bar->SetToolShortHelp(a.menuId, toolTip(a));
+                    bar->SetToolLongHelp(a.menuId, helpText(a));
+                }
             }
         }
     }
@@ -834,6 +1090,10 @@ private:
             if (a.run && (!a.enabled || a.enabled())) {
                 a.run();
             }
+            // a toolbar click mustn't leave the keys going to the toolbar
+            if (m_canvas) {
+                m_canvas->SetFocus();
+            }
         }
     }
 
@@ -843,6 +1103,9 @@ private:
         if (i >= 0 && i < static_cast<int>(m_actions.size())) {
             const Action& a = m_actions[static_cast<size_t>(i)];
             event.Enable(!a.enabled || a.enabled());
+            if (a.checked) {
+                event.Check(a.checked());
+            }
         }
     }
 
@@ -1148,6 +1411,8 @@ private:
     void OnZoomEntered(wxCommandEvent&) { applyZoomText(m_zoomCombo->GetValue()); m_canvas->SetFocus(); }
 
     ScoreCanvas* m_canvas = nullptr;
+    wxToolBar* m_standardBar = nullptr;
+    wxToolBar* m_noteInputBar = nullptr;
     wxComboBox* m_zoomCombo = nullptr;
     std::unique_ptr<noqt::Document> m_doc;
     wxString m_path;
