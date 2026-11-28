@@ -154,12 +154,12 @@ endif()
 add_executable(score_layout_noqt layoutmain.cpp ${WIN2K_COMPAT_SOURCES})
 target_link_libraries(score_layout_noqt noqt_engine)
 
-# --- hymn_viewer_wx: read-only score viewer on wxWidgets 2.8+ (no Qt) ---
+# --- composer: score editor on wxWidgets 2.8+ (no Qt) ---
 #
 # Configure with -DWX_CONFIG=/path/to/wx-config of a static Unicode wx build.
-# The viewer only includes noqtengine.h, never engine headers.
+# The composer only includes noqtengine.h, never engine headers.
 
-set(WX_CONFIG "" CACHE FILEPATH "wx-config of a wxWidgets 2.8+ build; enables hymn_viewer_wx")
+set(WX_CONFIG "" CACHE FILEPATH "wx-config of a wxWidgets 2.8+ build; enables composer")
 if (WX_CONFIG)
     execute_process(COMMAND ${WX_CONFIG} --cxxflags OUTPUT_VARIABLE WX_CXXFLAGS OUTPUT_STRIP_TRAILING_WHITESPACE)
     execute_process(COMMAND ${WX_CONFIG} --libs core,base OUTPUT_VARIABLE WX_LIBS OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -167,20 +167,20 @@ if (WX_CONFIG)
     separate_arguments(WX_CXXFLAGS UNIX_COMMAND "${WX_CXXFLAGS}")
     separate_arguments(WX_LIBS UNIX_COMMAND "${WX_LIBS}")
     list(TRANSFORM WX_CXXFLAGS REPLACE "^-I" "-isystem") # no warnings from wx 2.8's own headers
-    message(STATUS "hymn_viewer_wx: wxWidgets ${WX_VERSION}")
+    message(STATUS "composer: wxWidgets ${WX_VERSION}")
 
-    add_executable(hymn_viewer_wx wxviewer/hymnviewer.cpp wxviewer/shortcuts.cpp wxviewer/shortcuts.h wxviewer/newscoredialog.cpp wxviewer/newscoredialog.h ${WIN2K_COMPAT_SOURCES})
-    target_compile_options(hymn_viewer_wx PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
+    add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h ${WIN2K_COMPAT_SOURCES})
+    target_compile_options(composer PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
     if (MINGW)
         # MuseScore builds MinGW code with -mno-ms-bitfields; wx was built with
         # the default, and its structs must have the same layout on both sides
-        target_compile_options(hymn_viewer_wx PRIVATE -mms-bitfields)
+        target_compile_options(composer PRIVATE -mms-bitfields)
     endif()
-    target_link_libraries(hymn_viewer_wx noqt_engine ${WX_LIBS})
+    target_link_libraries(composer noqt_engine ${WX_LIBS})
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # wxGTK 2.8 calls Xlib directly; and keep our static FreeType/HarfBuzz
         # private, so GTK/Pango keep using the system ones
-        target_link_libraries(hymn_viewer_wx X11)
-        target_link_options(hymn_viewer_wx PRIVATE -Wl,--exclude-libs,ALL)
+        target_link_libraries(composer X11)
+        target_link_options(composer PRIVATE -Wl,--exclude-libs,ALL)
     endif()
 endif()

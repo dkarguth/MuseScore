@@ -21,7 +21,7 @@
  */
 #pragma once
 
-//! Re-definable keyboard shortcuts for the viewer (wxWidgets 2.8 and 3.x).
+//! Re-definable keyboard shortcuts for the composer (wxWidgets 2.8 and 3.x).
 //!
 //! Every command is an Action with an id, a label and default shortcuts. The
 //! user's bindings live in a plain text file (one "action-id = shortcut; ..."

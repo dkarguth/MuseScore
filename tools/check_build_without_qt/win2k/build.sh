@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Cross-builds the Qt-free engine, score_layout_noqt.exe and hymn_viewer_wx.exe
+# Cross-builds the Qt-free engine, score_layout_noqt.exe and composer.exe
 # for Windows 2000, then packages them with their resources into dist/.
 #
 #   ARCH=sse2|nosse2 tools/check_build_without_qt/win2k/build.sh
@@ -33,17 +33,17 @@ fi
     -DFETCHCONTENT_FULLY_DISCONNECTED=OFF \
     > "$BUILD_ROOT/configure.log" 2>&1 || { tail -30 "$BUILD_ROOT/configure.log"; exit 1; }
 
-ninja -C "$OUT" score_layout_noqt hymn_viewer_wx > "$BUILD_ROOT/build.log" 2>&1 \
+ninja -C "$OUT" score_layout_noqt composer > "$BUILD_ROOT/build.log" 2>&1 \
     || { grep -E "error|Error" "$BUILD_ROOT/build.log" | head -40; exit 1; }
 
 # --- package ------------------------------------------------------------------
 rm -rf "$DIST"
 mkdir -p "$DIST"
-for exe in score_layout_noqt hymn_viewer_wx; do
+for exe in score_layout_noqt composer; do
     $HOST-strip -o "$DIST/$exe.exe" "$OUT/$exe.exe"
 done
 # The engine's resources, laid out like the source tree (see noqt::EngineOptions)
 perl "$WIN2K_DIR/copy-resources.pl" "$MU_ROOT" "$DIST/resources"
 
-"$WIN2K_DIR/check-imports.sh" "$DIST/hymn_viewer_wx.exe" "$DIST/score_layout_noqt.exe"
+"$WIN2K_DIR/check-imports.sh" "$DIST/composer.exe" "$DIST/score_layout_noqt.exe"
 echo "packaged in $DIST ($(du -sh "$DIST" | cut -f1))"

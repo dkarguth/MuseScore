@@ -317,7 +317,7 @@ bool Keymap::save(const wxString& path, const std::vector<Action>& actions, wxSt
     }
 
     wxString text;
-    text += wxT("# Hymn Viewer keyboard shortcuts\n");
+    text += wxT("# Composer keyboard shortcuts\n");
     text += wxT("#\n");
     text += wxT("# One action per line:  action-id = shortcut; another shortcut\n");
     text += wxT("# Nothing after \"=\" means no shortcut; actions not listed keep their defaults.\n");

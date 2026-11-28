@@ -13,10 +13,10 @@ set -e
 . "$(dirname "$0")/arch.sh"
 
 DIST="$BUILD_ROOT/dist"
-ISO="$BUILD_ROOT/hymnviewer-$ARCH.iso"
+ISO="$BUILD_ROOT/composer-$ARCH.iso"
 STAGE="$BUILD_ROOT/iso"
 
-[ -f "$DIST/hymn_viewer_wx.exe" ] || { echo "run build.sh first (ARCH=$ARCH)" >&2; exit 1; }
+[ -f "$DIST/composer.exe" ] || { echo "run build.sh first (ARCH=$ARCH)" >&2; exit 1; }
 
 rm -rf "$STAGE"
 cp -r "$DIST" "$STAGE"
@@ -39,9 +39,9 @@ perl -e '
         print $fh join("\r\n", "\@echo off", @lines), "\r\n";
         close($fh);
     }
-    bat("run-viewer.bat",
-        "rem Opens the viewer" . ($first ne "" ? " with $first" : ""),
-        "start \"\" \"%~dp0hymn_viewer_wx.exe\" $sub $score");
+    bat("run-composer.bat",
+        "rem Opens the composer" . ($first ne "" ? " with $first" : ""),
+        "start \"\" \"%~dp0composer.exe\" $sub $score");
     if ($first ne "") {
         bat("run-layout-test.bat",
             "rem Console test: lays out $first, writes SVG + PPM pages to %TEMP%\\hymn-test",

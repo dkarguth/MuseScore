@@ -20,9 +20,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//! hymn_viewer_wx [score.mscz] [--substitute "Missing Family=Installed Family"]... [--colors 256]
+//! composer [score.mscz] [--substitute "Missing Family=Installed Family"]... [--colors 256]
 //!
-//! Score viewer and editor: selection and navigation, note input, durations,
+//! Score editor: selection and navigation, note input, durations,
 //! accidentals, ties, voices, undo/redo and save, with keyboard shortcuts the
 //! user can redefine (Edit > Keyboard Shortcuts; see shortcuts.h). MuseScore's
 //! engraving engine (no Qt), laid out and rendered by noqt::Document, shown in
@@ -85,7 +85,7 @@ const wxColour SELECTION_COLOUR(0, 101, 191);
 // Note input cursor, per voice (MuseScore's voice colours)
 const wxColour VOICE_COLOURS[4] = { wxColour(0, 101, 191), wxColour(0, 127, 0), wxColour(197, 63, 0), wxColour(195, 25, 137) };
 
-const wxString APP_NAME = wxT("Hymn Viewer");
+const wxString APP_NAME = wxT("Composer");
 
 // --colors 256: treat the screen as a 256-colour (palette) display
 bool g_forcePaletteMode = false;
@@ -1168,13 +1168,13 @@ END_EVENT_TABLE()
 
 // --- App -------------------------------------------------------------------
 
-class HymnViewerApp : public wxApp
+class ComposerApp : public wxApp
 {
 public:
     bool OnInit() override
     {
         // The keyboard shortcuts file goes in this app's user data folder
-        SetAppName(wxT("HymnViewer"));
+        SetAppName(wxT("Composer"));
 
         noqt::EngineOptions options;
         std::vector<noqt::FontSubstitute>& substitutes = options.substitutes;
@@ -1219,4 +1219,4 @@ public:
     }
 };
 
-IMPLEMENT_APP(HymnViewerApp)
+IMPLEMENT_APP(ComposerApp)

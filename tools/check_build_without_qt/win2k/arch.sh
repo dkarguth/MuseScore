@@ -5,7 +5,7 @@
 #   ARCH=sse2    Pentium 4 / Athlon 64 and later (default)
 #   ARCH=nosse2  any i686 (Pentium Pro, II, III, Athlon XP...): x87 maths
 #
-# Everything (zlib, wxWidgets, FreeType, HarfBuzz, the engine, the viewer) is
+# Everything (zlib, wxWidgets, FreeType, HarfBuzz, the engine, the composer) is
 # compiled with the same flags, so one ARCH value decides the whole build.
 
 ARCH="${ARCH:-sse2}"
