@@ -71,6 +71,9 @@ struct noqt::Document::Impl {
     //! properties.cpp: measures' actual lengths (nominal: as their time signature says)
     bool setMeasureLengths(const std::vector<mu::engraving::EngravingItem*>& measures, mu::engraving::Fraction length, bool nominal = false);
 
+    //! addnotation.cpp: applies an element to the selection, as a click in a palette does
+    bool applyElement(mu::engraving::EngravingItem* element);
+
     //! styles.cpp: lays out and paints again; ends the command if it is this change's own
     void styleChanged(bool endCommand);
 

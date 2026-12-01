@@ -38,6 +38,7 @@
 #include <wx/numdlg.h>
 #include <wx/stdpaths.h>
 #include <wx/aui/aui.h>
+#include <wx/textdlg.h>
 #include <wx/timer.h>
 
 #include <algorithm>
@@ -1162,6 +1163,26 @@ private:
             wxT("Type lyrics under the selected note (Space: next note, Ctrl+Space: a space, -: next syllable, _: hold, Enter: next verse)"),
             wxT("Ctrl+L"), [this]() { startLyrics(); }, [this]() { return m_doc && m_doc->hasSelection(); });
 
+        // Notation for the selection, in submenus; the keys are MuseScore's
+        static const std::map<std::string, const wxChar*> ADD_KEYS = {
+            { "staff-text", wxT("Ctrl+T") }, { "system-text", wxT("Ctrl+Shift+T") }, { "tempo", wxT("Alt+Shift+T") },
+            { "expression", wxT("Ctrl+E") }, { "rehearsal-mark", wxT("Ctrl+M") }, { "staccato", wxT("Shift+S") },
+            { "tenuto", wxT("Shift+N") }, { "accent", wxT("Shift+V") }, { "marcato", wxT("Shift+O") },
+            { "crescendo", wxT("<") }, { "diminuendo", wxT(">") },
+        };
+        for (const noqt::Addable& a : noqt::addables()) {
+            const std::string id = a.id;
+            const auto key = ADD_KEYS.find(id);
+            const wxString label = fromUtf8(a.label);
+            add(("add-" + id).c_str(), wxT("Add/") + fromUtf8(a.menu), label,
+                wxT("Add to the selection: ") + shortcuts::plainLabel(label), key == ADD_KEYS.end() ? wxString() : wxString(key->second),
+                [this, id]() { addNotation(id); }, [this, id]() { return m_doc && m_doc->canAdd(id); });
+            if (id == "time-cut") {
+                add("add-time-other", wxT("Add/Time Signature"), wxT("&Other..."), wxT("Add another time signature"), wxT(""),
+                    [this]() { addOtherTimeSignature(); }, [this]() { return m_doc && m_doc->hasSelection(); });
+            }
+        }
+
         add("auto-verse-numbers", wxT("Add"), wxT("Number &Verses Automatically"),
             wxT("New lyrics on the first note of the song start with the verse's number"), wxT(""),
             [this]() { toggleSetting(m_autoVerseNumbers, wxT("AutoVerseNumbers")); applyShown(); });
@@ -1321,14 +1342,16 @@ private:
                 wxMenu*& sub = submenus[a.category];
                 if (!sub) {
                     sub = new wxMenu;
-                    menus[top]->AppendSeparator();
+                    if (top != wxT("Add")) { // (its submenus follow each other)
+                        menus[top]->AppendSeparator();
+                    }
                     menus[top]->Append(wxID_ANY, a.category.AfterFirst(wxT('/')), sub);
                 }
                 menu = sub;
             } else {
                 menu = menus[top];
                 // separators: before the shortcuts item, and between groups of the Notes menu
-                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "delete-measures" || a.id == "system-break" || a.id == "properties" || a.id == "fit-width" || a.id == "pitch-up"
+                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "delete-measures" || a.id == "system-break" || a.id == "auto-verse-numbers" || a.id == "properties" || a.id == "fit-width" || a.id == "pitch-up"
                      || a.id == "sharp" || a.id == "escape" || a.id == "extend-next-chord")
                     && menu->GetMenuItemCount() > 0) {
                     menu->AppendSeparator();
@@ -1718,6 +1741,30 @@ private:
             SetStatusText(fromUtf8(message), 0);
             wxBell();
         }
+    }
+
+    void addNotation(const std::string& id)
+    {
+        const size_t revision = m_doc->revision();
+        m_doc->add(id);
+        afterChange(m_doc->revision() != revision);
+        showMessage();
+    }
+
+    void addOtherTimeSignature()
+    {
+        const wxString text = wxGetTextFromUser(wxT("Time signature (such as 7/4):"), wxT("Time Signature"), wxT("4/4"), this);
+        long n = 0, d = 0;
+        if (text.empty()) {
+            return;
+        }
+        if (!text.BeforeFirst(wxT('/')).Trim().ToLong(&n) || !text.AfterFirst(wxT('/')).Trim(false).ToLong(&d)) {
+            n = d = 0; // refused, with a message
+        }
+        const size_t revision = m_doc->revision();
+        m_doc->addTimeSignature(static_cast<int>(n), static_cast<int>(d));
+        afterChange(m_doc->revision() != revision);
+        showMessage();
     }
 
     void splitMeasures()

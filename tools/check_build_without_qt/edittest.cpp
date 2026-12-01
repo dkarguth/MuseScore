@@ -224,6 +224,13 @@ int main(int argc, char** argv)
                 std::printf("F %s\n", f.c_str());
             }
             ok = true;
+        } else if (arg.rfind("add:", 0) == 0) {
+            ok = doc->add(arg.substr(4));
+        } else if (arg == "addables") {
+            for (const noqt::Addable& a : noqt::addables()) {
+                std::printf("A %s\n", a.id.c_str());
+            }
+            ok = true;
         } else if (arg.rfind("pick:", 0) == 0) {
             const size_t colon = arg.find(':', 5);
             ok = doc->selectElement(arg.substr(5, colon - 5), size_t(std::atoi(arg.c_str() + colon + 1)));

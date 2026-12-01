@@ -246,6 +246,14 @@ struct Property {
     std::string unit;           // "sp", "mm", "%"...
 };
 
+//! Notation that can be added to the selection, for an Add menu (and Document::add)
+struct Addable {
+    std::string id;
+    std::string menu;           // the submenu
+    std::string label;
+};
+std::vector<Addable> addables();
+
 //! The pages of a style dialog, for Document::styleProperties()
 std::vector<std::string> stylePages();
 
@@ -310,6 +318,13 @@ public:
     //! e.g. "Quarter, voice 1, sharp"
     std::string inputStateDescription() const;
     InputStatus inputStatus() const;
+
+    // --- Adding notation ---
+
+    bool canAdd(const std::string& id) const;
+    //! Adds it to the selection (a text is then edited); false (see takeMessage()) if it can't be
+    bool add(const std::string& id);
+    bool addTimeSignature(int numerator, int denominator);
 
     // --- Properties of the selection ---
 

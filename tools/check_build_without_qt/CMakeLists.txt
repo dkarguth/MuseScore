@@ -95,6 +95,7 @@ add_library(noqt_engine STATIC
     scoreediting.cpp
     properties.cpp
     styles.cpp
+    addnotation.cpp
     renderstats.h
     stdfilesystem.cpp
     stdfilesystem.h
