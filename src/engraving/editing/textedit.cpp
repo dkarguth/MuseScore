@@ -1097,14 +1097,17 @@ void ChangeTextProperties::undo(EditData*)
 {
     cursor().text()->resetFormatting();
     cursor().text()->setXmlText(m_xmlText);
+    cursor().text()->setPropertyFlags(m_propertyId, m_existingFlags);
     restoreSelection();
     cursor().text()->renderer()->layoutText1(cursor().text());
+    cursor().text()->triggerLayout();
 }
 
 void ChangeTextProperties::redo(EditData*)
 {
     m_xmlText = cursor().text()->xmlText();
     restoreSelection();
+    m_existingFlags = cursor().text()->propertyFlags(m_propertyId);
     cursor().text()->setPropertyFlags(m_propertyId, m_flags);
 
     if (m_propertyId == Pid::FONT_STYLE) {

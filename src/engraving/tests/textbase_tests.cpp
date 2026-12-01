@@ -258,3 +258,40 @@ TEST_F(Engraving_TextBaseTests, lineBreakTest)
         EXPECT_EQ(staffText->xmlText(), TEXT);
     }
 }
+
+TEST_F(Engraving_TextBaseTests, undoTextPropertyChangeRestoresStyledFlag)
+{
+    MasterScore* score = ScoreRW::readScore(u"test.mscx");
+    StaffText* staffText = addStaffText(score);
+    staffText->setXmlText(u"text");
+    score->doLayout();
+
+    const std::pair<Pid, PropertyValue> changes[] = {
+        { Pid::FONT_SIZE, PropertyValue(33.0) },
+        { Pid::FONT_STYLE, PropertyValue(int(FontStyle::Bold)) },
+        { Pid::FONT_FACE, PropertyValue(String(u"FreeSans")) },
+    };
+
+    for (const auto& change : changes) {
+        const Pid pid = change.first;
+        const PropertyValue before = staffText->getProperty(pid);
+        ASSERT_EQ(staffText->propertyFlags(pid), PropertyFlags::STYLED);
+
+        score->startCmd(TranslatableString::untranslatable("Change text property (test)"));
+        staffText->undoChangeProperty(pid, change.second, PropertyFlags::UNSTYLED);
+        score->endCmd();
+        EXPECT_EQ(staffText->propertyFlags(pid), PropertyFlags::UNSTYLED);
+        EXPECT_NE(staffText->getProperty(pid), before);
+
+        score->undoRedo(/*undo*/ true, nullptr);
+        EXPECT_EQ(staffText->propertyFlags(pid), PropertyFlags::STYLED);
+        EXPECT_EQ(staffText->getProperty(pid), before);
+
+        score->undoRedo(/*undo*/ false, nullptr);
+        EXPECT_EQ(staffText->propertyFlags(pid), PropertyFlags::UNSTYLED);
+
+        score->undoRedo(/*undo*/ true, nullptr);
+        EXPECT_EQ(staffText->propertyFlags(pid), PropertyFlags::STYLED);
+    }
+    delete score;
+}

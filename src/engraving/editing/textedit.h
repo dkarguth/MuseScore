@@ -111,6 +111,7 @@ private:
     PropertyValue m_propertyVal;
     FontStyle m_existingStyle;
     PropertyFlags m_flags;
+    PropertyFlags m_existingFlags = PropertyFlags::NOSTYLE;
 };
 
 //---------------------------------------------------------
