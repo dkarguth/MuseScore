@@ -21,6 +21,8 @@
  */
 #include "textoutliner.h"
 
+#include <algorithm>
+
 #include <cstdio>
 #include <vector>
 
@@ -105,6 +107,25 @@ double outlineLine(FT_Face face, const std::u32string& text, double x, double y,
     return pen;
 }
 
+//! The lines of underlined and struck out text
+void lineDecorations(FT_Face face, const Font& f, double x, double y, double width, double scale, OutlineSink& sink)
+{
+    const double thickness = std::max<double>(face->underline_thickness, face->units_per_EM / 20.0) * scale;
+    auto line = [&](double middle) {
+        sink.moveTo(x, middle - thickness / 2);
+        sink.lineTo(x + width, middle - thickness / 2);
+        sink.lineTo(x + width, middle + thickness / 2);
+        sink.lineTo(x, middle + thickness / 2);
+        sink.lineTo(x, middle - thickness / 2);
+    };
+    if (f.underline()) {
+        line(y - face->underline_position * scale);
+    }
+    if (f.strike()) {
+        line(y - face->ascender * scale * 0.3);
+    }
+}
+
 std::vector<std::u32string> splitLines(const std::u32string& s)
 {
     std::vector<std::u32string> lines(1);
@@ -181,7 +202,8 @@ void TextOutliner::outline(const DrawText& tx, const Font& f, OutlineSink& sink,
         // Point mode: rect.topLeft() is the baseline origin
         double y = tx.rect.y();
         for (const std::u32string& line : lines) {
-            outlineLine(face, line, tx.rect.x(), y, scale, &sink, stats);
+            const double w = outlineLine(face, line, tx.rect.x(), y, scale, &sink, stats);
+            lineDecorations(face, f, tx.rect.x(), y, w, scale, sink);
             y += lineHeight;
         }
         return;
@@ -203,7 +225,8 @@ void TextOutliner::outline(const DrawText& tx, const Font& f, OutlineSink& sink,
             const double w = outlineLine(face, line, 0, 0, scale, nullptr, stats);
             x = (tx.flags & AlignRight) ? r.right() - w : r.left() + (r.width() - w) / 2;
         }
-        outlineLine(face, line, x, y, scale, &sink, stats);
+        const double width = outlineLine(face, line, x, y, scale, &sink, stats);
+        lineDecorations(face, f, x, y, width, scale, sink);
         y += lineHeight;
     }
 }

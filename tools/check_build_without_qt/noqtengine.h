@@ -224,6 +224,47 @@ struct Playback {
     double length = 0.0;
 };
 
+//! How exportPng() draws a page
+struct PictureOptions {
+    double dpi = 360.0;
+    bool transparent = true;    // the background
+    bool grayscale = false;
+    bool trim = false;          // only the part of the page with something on it,
+    int trimMargin = 0;         // with this many pixels around it
+};
+
+//! Convert to Slides: what the dialog starts with, from the score
+struct SlidesInfo {
+    int lyricLines = 1;         // in the verses
+    int linesPerVerse = 1;      // the score's style
+    int chorusMeasure = 0;      // where the chorus tag is; 0: none
+    bool hasRepeats = false;
+};
+
+//! As hymnal::SlidesOptions (hymnaltools.h)
+struct SlidesOptions {
+    int verses = 1;
+    int linesPerVerse = 1;
+    double width = 7.11;        // inches
+    double height = 4.0;
+    double marginLeftRight = 0.45;
+    double marginTop = 0.3;
+    double marginBottom = 0.15;
+    bool removeBreaks = true;
+    bool expandRepeats = true;
+    bool removeFrames = true;
+    bool newSlidePerVerse = true;
+    bool chorusOnNewSlide = true;
+    int measuresPerSystem = 0;  // 0: automatic
+    bool onlyManualSystemBreaks = false;
+    bool slideSpacing = true;
+    double staffSpace = 0.064;  // inches; 0: as in the score
+    bool hidePageNumbers = true;
+    double lyricsSize = 15.0;   // points; 0: as in the score
+    bool lyricsBold = true;
+    bool evenOutLyrics = false;
+};
+
 //! A property of the selected elements, for a properties panel
 struct Property {
     enum class Kind { Toggle, Number, Choice, Text, Font, Colour };
@@ -335,6 +376,12 @@ public:
     //! Changes when the selection or the score does
     size_t selectionSignature() const;
 
+    // --- Slides ---
+
+    SlidesInfo slidesInfo() const;
+    //! Saves a new score for slides: the music once per verse. This score stays as it is.
+    bool saveSlides(const SlidesOptions& options, const std::string& path, std::string& error);
+
     // --- Style and page settings, score properties ---
 
     std::vector<Property> styleProperties(const std::string& page) const;
@@ -413,6 +460,13 @@ public:
     bool save(const std::string& path, std::string& error);
 
     bool writeSvg(size_t page, const std::string& path, RenderStats& stats) const;
+
+    // --- Export (pages from 0; last is included) ---
+
+    bool exportPdf(const std::string& path, size_t firstPage, size_t lastPage, std::string& error) const;
+    //! One page as a picture
+    bool exportPng(const std::string& path, size_t page, const PictureOptions& options, std::string& error) const;
+    bool exportSvg(const std::string& path, size_t page, std::string& error) const;
 
     //! Renders a page (or the part of it starting at originX/Y, in engraving units)
     //! into a 24-bit RGB buffer. scale: pixels per engraving unit.

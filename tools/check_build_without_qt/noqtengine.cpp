@@ -90,6 +90,8 @@
 
 #include "applicationstub.h"
 #include "engravingconfigurationstub.h"
+#include "pdfexport.h"
+#include "pngexport.h"
 #include "raster.h"
 #include "stdfilesystem.h"
 #include "svgexport.h"
@@ -407,6 +409,19 @@ noqt::Document::Document()
 
 noqt::Document::~Document() = default;
 
+//! What EngravingProject::setupMasterScore does with a score just read. (Without the padding
+//! tables, the score's own distances - lyrics, barlines, accidentals... - had no effect.)
+static void setupScore(MasterScore* score)
+{
+    score->createPaddingTable();
+    score->connectTies();
+    score->undoRemoveStaleTieJumpPoints(false);
+    for (Score* s : score->scoreList()) {
+        s->setLayoutAll();
+        s->createPaddingTable();
+    }
+}
+
 std::unique_ptr<noqt::Document> noqt::Document::open(const std::string& path, std::string& error)
 {
     std::unique_ptr<Document> doc(new Document());
@@ -420,6 +435,7 @@ std::unique_ptr<noqt::Document> noqt::Document::open(const std::string& path, st
     // As the app does when opening a file (project/internal/notationproject.cpp):
     // compatibility fixes for files from older versions around the first layout
     // (e.g. no title frame padding before 4.6), and capo
+    setupScore(score);
     compat::EngravingCompat::doPreLayoutCompatIfNeeded(score);
     score->updateCapo(/* ignoreNotationUpdate */ true);
     for (Score* s : score->scoreList()) {
@@ -476,6 +492,69 @@ bool noqt::Document::writeSvg(size_t page, const std::string& path, RenderStats&
     }
     const PageInfo info = this->page(page);
     return ::writeSvg(*m->paintPage(page, true), SizeF(info.width, info.height), path, stats);
+}
+
+bool noqt::Document::exportPdf(const std::string& path, size_t firstPage, size_t lastPage, std::string& error) const
+{
+    PdfExporter pdf(title(), m->score->metaTag(u"composer").toStdString());
+    RenderStats stats;
+    for (size_t i = firstPage; i <= lastPage && i < m->pages.size(); ++i) {
+        const PageInfo info = page(i);
+        pdf.addPage(*m->paintPage(i, true), SizeF(info.width, info.height), stats);
+    }
+    const std::string file = pdf.finish();
+    const Ret ret = io::File::writeFile(io::path_t(path), ByteArray(file.data(), file.size()));
+    if (!ret) {
+        error = ret.toString();
+    }
+    return bool(ret);
+}
+
+bool noqt::Document::exportPng(const std::string& path, size_t pageIdx, const PictureOptions& options, std::string& error) const
+{
+    if (pageIdx >= m->pages.size() || options.dpi < 10 || options.dpi > 2400) {
+        error = "no such page, or an unusable resolution";
+        return false;
+    }
+    const PageInfo info = page(pageIdx);
+    const double scale = options.dpi / UNITS_PER_INCH;
+    RectF area(0, 0, info.width, info.height);
+    if (options.trim) {
+        // as MuseScore: the box around what is printed, and the margin
+        const double margin = options.trimMargin / scale;
+        area = m->score->pages().at(pageIdx)->tbbox().adjusted(-margin, -margin, margin, margin);
+    }
+    PngOptions png;
+    png.width = std::max(1, static_cast<int>(std::lround(area.width() * scale)));
+    png.height = std::max(1, static_cast<int>(std::lround(area.height() * scale)));
+    png.dpi = options.dpi;
+    png.transparent = options.transparent;
+    png.grayscale = options.grayscale;
+    const std::shared_ptr<DrawData> drawing = m->paintPage(pageIdx, true);
+    PageRasterizer rasterizer;
+    RenderStats stats;
+    const std::string file = makePng(png, [&](int y, int count, uint8_t* rgb) {
+        rasterizer.render(*drawing, scale, area.x(), area.y() + y / scale, rgb, png.width, count, png.width * 3, stats, false);
+    });
+    if (file.empty()) {
+        error = "can't compress the picture";
+        return false;
+    }
+    const Ret ret = io::File::writeFile(io::path_t(path), ByteArray(file.data(), file.size()));
+    if (!ret) {
+        error = ret.toString();
+    }
+    return bool(ret);
+}
+
+bool noqt::Document::exportSvg(const std::string& path, size_t pageIdx, std::string& error) const
+{
+    RenderStats stats;
+    if (!writeSvg(pageIdx, path, stats)) {
+        error = "can't write the file";
+        return false;
+    }
+    return true;
 }
 
 void noqt::Document::renderRgb(size_t page, double scale, double originX, double originY,
@@ -1812,6 +1891,7 @@ MasterScore* loadTemplate(const std::string& path, std::string& error)
         delete score;
         return nullptr;
     }
+    setupScore(score);
     compat::EngravingCompat::doPreLayoutCompatIfNeeded(score);
     return score;
 }

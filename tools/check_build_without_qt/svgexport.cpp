@@ -22,6 +22,7 @@
 #include "svgexport.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -261,7 +262,7 @@ private:
 
 bool writeSvg(const DrawData& data, const SizeF& pageSize, const std::string& outPath, SvgExportStats& stats)
 {
-    std::ofstream out(outPath);
+    std::ofstream out(std::filesystem::u8path(outPath), std::ios::binary);
     if (!out) {
         return false;
     }

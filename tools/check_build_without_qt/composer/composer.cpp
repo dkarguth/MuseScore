@@ -52,7 +52,9 @@
 #include "../noqtengine.h"
 #include "../palette.h"
 #include "audio.h"
+#include "exportdialog.h"
 #include "newscoredialog.h"
+#include "slidesdialog.h"
 #include "splitmeasuresdialog.h"
 #include "styledialog.h"
 #include "propertiespanel.h"
@@ -873,6 +875,7 @@ public:
             settings.Read(wxT("JustIntonation"), &m_justIntonation, true);
             settings.Read(wxT("AutoVerseNumbers"), &m_autoVerseNumbers, true);
             settings.Read(wxT("ShowInvisible"), &m_showInvisible, true);
+            readExportSettings(settings);
             settings.Read(wxT("WindowLayout"), &m_savedLayout, wxEmptyString);
             settings.Read(wxT("FoldedProperties"), &foldedProperties, wxEmptyString);
             settings.Read(wxT("ShowFormatting"), &m_showFormatting, true);
@@ -1006,6 +1009,8 @@ private:
         add("save", wxT("File"), wxT("&Save"), wxT("Save the score"), wxT("Ctrl+S"), [this]() { save(); }, hasScore);
         add("save-as", wxT("File"), wxT("Save &As..."), wxT("Save the score under a new name"), wxT("Ctrl+Shift+S"),
             [this]() { saveAs(); }, hasScore);
+        add("export", wxT("File"), wxT("&Export..."), wxT("Export the score as a PDF document or pictures"), wxT("Ctrl+Shift+E"),
+            [this]() { exportScore(); }, hasScore);
         add("score-properties", wxT("File"), wxT("Score &Properties..."), wxT("Title, composer, lyricist..."), wxT(""),
             [this]() { editScoreProperties(); }, hasScore);
         add("close", wxT("File"), wxT("&Close"), wxT("Close the score"), wxT("Ctrl+W"), [this]() { onCloseScore(); }, hasScore);
@@ -1226,6 +1231,8 @@ private:
             wxT("V"), noqt::Command::ToggleVisible);
         cmd("mark-chorus-start", wxT("Format"), wxT("Mark &Chorus Start"),
             wxT("The chorus starts at the selected note or rest"), wxT(""), noqt::Command::MarkChorusStart);
+        add("convert-to-slides", wxT("Format"), wxT("Convert to Sl&ides..."),
+            wxT("Make a score for slides, with the music once per verse"), wxT(""), [this]() { convertToSlides(); }, hasScore);
         cmd("fill-title-frame", wxT("Format"), wxT("&Fill Title Frame"),
             wxT("Write the title, composer and lyricist of the score's properties in the title frame"), wxT(""),
             noqt::Command::FillTitleFrame);
@@ -1876,8 +1883,159 @@ private:
         wxFileName::Mkdir(wxStandardPaths::Get().GetUserDataDir(), 0777, wxPATH_MKDIR_FULL);
         wxFileConfig settings(wxEmptyString, wxEmptyString, settingsFilePath(), wxEmptyString, wxCONFIG_USE_LOCAL_FILE);
         settings.Write(wxT("WindowLayout"), m_aui.SavePerspective());
+        settings.Write(wxT("Export/Format"), static_cast<long>(m_export.format));
+        settings.Write(wxT("Export/Dpi"), static_cast<long>(m_export.picture.dpi));
+        settings.Write(wxT("Export/Transparent"), m_export.picture.transparent);
+        settings.Write(wxT("Export/Grayscale"), m_export.picture.grayscale);
+        settings.Write(wxT("Export/Trim"), m_export.picture.trim);
+        settings.Write(wxT("Export/TrimMargin"), static_cast<long>(m_export.picture.trimMargin));
         settings.Write(wxT("FoldedProperties"), m_properties->foldedSections());
         settings.Flush();
+    }
+
+    // --- Export, slides ---------------------------------------------------------------
+
+    void readExportSettings(wxFileConfig& settings)
+    {
+        long format = m_export.format, dpi = static_cast<long>(m_export.picture.dpi), margin = m_export.picture.trimMargin;
+        settings.Read(wxT("Export/Format"), &format, format);
+        settings.Read(wxT("Export/Dpi"), &dpi, dpi);
+        settings.Read(wxT("Export/Transparent"), &m_export.picture.transparent, true);
+        settings.Read(wxT("Export/Grayscale"), &m_export.picture.grayscale, false);
+        settings.Read(wxT("Export/Trim"), &m_export.picture.trim, false);
+        settings.Read(wxT("Export/TrimMargin"), &margin, margin);
+        m_export.format = format >= 0 && format <= 2 ? static_cast<int>(format) : 0;
+        m_export.picture.dpi = std::min(std::max(dpi, 32L), 1200L);
+        m_export.picture.trimMargin = static_cast<int>(std::min(std::max(margin, 0L), 1000L));
+    }
+
+    void exportScore()
+    {
+        const int pageCount = static_cast<int>(m_doc->pageCount());
+        if (pageCount < 1) {
+            return;
+        }
+        ExportDialog dlg(this, m_export, pageCount);
+        if (dlg.ShowModal() != wxID_OK) {
+            return;
+        }
+        m_export = dlg.settings();
+        const int first = m_export.allPages ? 1 : m_export.firstPage;
+        const int last = m_export.allPages ? pageCount : m_export.lastPage;
+        static const wxChar* const EXTENSIONS[] = { wxT("pdf"), wxT("png"), wxT("svg") };
+        const wxString ext = EXTENSIONS[m_export.format];
+        const bool pictures = m_export.format != ExportSettings::Pdf;
+
+        wxFileName name(m_path.empty() ? documentName() : m_path);
+        name.SetExt(ext);
+        wxFileDialog files(this, pictures ? wxT("Export Pictures (the page number is added to the name)") : wxT("Export"), m_lastDir,
+                           name.GetFullName(), wxString::Format(wxT("%s files (*.%s)|*.%s"), ext.Upper().c_str(), ext.c_str(), ext.c_str()),
+                           pictures ? wxFD_SAVE : wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (files.ShowModal() != wxID_OK) {
+            return;
+        }
+        wxFileName chosen(files.GetPath());
+        if (chosen.GetExt().Lower() != ext) {
+            // (a name may have dots of its own)
+            chosen.SetFullName(chosen.GetFullName() + wxT(".") + ext);
+        }
+
+        // pictures: "Name-1.png", "Name-2.png"... as MuseScore's
+        std::vector<wxString> paths;
+        wxArrayString existing;
+        if (pictures) {
+            for (int p = first; p <= last; ++p) {
+                wxFileName file(chosen);
+                file.SetName(chosen.GetName() + wxString::Format(wxT("-%d"), p));
+                paths.push_back(file.GetFullPath());
+                if (wxFileName::FileExists(file.GetFullPath())) {
+                    existing.Add(file.GetFullName());
+                }
+            }
+            if (!existing.empty()) {
+                wxString list = existing[0];
+                if (existing.size() > 1) {
+                    list += wxString::Format(wxT(" and %d more"), static_cast<int>(existing.size()) - 1);
+                }
+                if (wxMessageBox(list + wxT("\n\nalready there. Replace?"), APP_NAME, wxYES_NO | wxICON_QUESTION, this) != wxYES) {
+                    return;
+                }
+            }
+        }
+        m_lastDir = chosen.GetPath();
+        std::string error;
+        bool ok = true;
+        wxString done = chosen.GetFullName();
+        {
+            wxBusyCursor busy;
+            if (!pictures) {
+                ok = m_doc->exportPdf(toUtf8(chosen.GetFullPath()), static_cast<size_t>(first - 1), static_cast<size_t>(last - 1), error);
+            }
+            for (size_t i = 0; ok && i < paths.size(); ++i) {
+                SetStatusText(wxString::Format(wxT("Exporting page %d of %d..."), first + static_cast<int>(i), last), 0);
+                GetStatusBar()->Update();
+                const size_t page = static_cast<size_t>(first - 1) + i;
+                ok = m_export.format == ExportSettings::Png ? m_doc->exportPng(toUtf8(paths[i]), page, m_export.picture, error)
+                     : m_doc->exportSvg(toUtf8(paths[i]), page, error);
+                done = wxFileName(paths[i]).GetFullName();
+            }
+        }
+        if (!ok) {
+            wxMessageBox(wxT("Can't export ") + done + wxT("\n\n") + fromUtf8(error), APP_NAME, wxOK | wxICON_ERROR, this);
+            updateStatus();
+            return;
+        }
+        SetStatusText(paths.size() > 1 ? wxString::Format(wxT("Exported %d pictures"), static_cast<int>(paths.size())) : wxT("Exported ") + done, 0);
+    }
+
+    void convertToSlides()
+    {
+        SlidesDialog dlg(this, m_doc->slidesInfo(), m_slides, m_slidesSize);
+        if (dlg.ShowModal() != wxID_OK) {
+            return;
+        }
+        noqt::SlidesOptions options;
+        if (!dlg.read(options)) {
+            return;
+        }
+        m_slides = options; // for the rest of the session
+        m_slidesSize = dlg.size();
+        static const wxChar* const SUFFIXES[] = { wxT(" 16x9"), wxT(" 4x3"), wxT(" slides") };
+        wxFileName name(m_path.empty() ? documentName() : m_path);
+        wxFileDialog files(this, wxT("Save the Slides As"), m_lastDir, name.GetName() + SUFFIXES[m_slidesSize] + wxT(".mscz"),
+                           wxT("MuseScore files (*.mscz)|*.mscz"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (files.ShowModal() != wxID_OK) {
+            return;
+        }
+        wxString path = files.GetPath();
+        if (wxFileName(path).GetExt().Lower() != wxT("mscz")) {
+            path += wxT(".mscz");
+        }
+        if (!m_path.empty() && wxFileName(path).SameAs(wxFileName(m_path))) {
+            wxMessageBox(wxT("That would replace the score itself. Choose another name for the slides."), APP_NAME,
+                         wxOK | wxICON_WARNING, this);
+            return;
+        }
+        std::string error;
+        bool ok = false;
+        {
+            wxBusyCursor busy;
+            SetStatusText(wxT("Making the slides..."), 0);
+            GetStatusBar()->Update();
+            ok = m_doc->saveSlides(options, toUtf8(path), error);
+        }
+        m_canvas->documentChanged();
+        updateStatus();
+        if (!ok) {
+            wxMessageBox(wxT("Can't make the slides\n\n") + fromUtf8(error), APP_NAME, wxOK | wxICON_ERROR, this);
+            return;
+        }
+        // opened, as in MuseScore; this score is saved first if need be
+        if (confirmDiscard()) {
+            openFile(path);
+        } else {
+            SetStatusText(wxT("Saved ") + wxFileName(path).GetFullName(), 0);
+        }
     }
 
     // --- Style, score properties -----------------------------------------------------
@@ -2256,6 +2414,9 @@ private:
     wxString m_savedLayout;
     wxString m_defaultLayout;
     wxString m_stylePage;
+    ExportSettings m_export;
+    noqt::SlidesOptions m_slides;  // as last used
+    int m_slidesSize = SlidesDialog::Wide;
     PropertiesPanel* m_properties = nullptr;
     wxPanel* m_propertiesPane = nullptr;
     wxPanel* m_propertiesStrip = nullptr;

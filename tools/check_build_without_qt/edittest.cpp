@@ -224,6 +224,31 @@ int main(int argc, char** argv)
                 std::printf("F %s\n", f.c_str());
             }
             ok = true;
+        } else if (arg.rfind("pdf:", 0) == 0) {
+            ok = doc->exportPdf(arg.substr(4), 0, doc->pageCount() - 1, error);
+        } else if (arg.rfind("png:", 0) == 0) {
+            // png:DPI:t|o[g][m]:PATH
+            noqt::PictureOptions o;
+            const size_t c1 = arg.find(':', 4), c2 = arg.find(':', c1 + 1);
+            o.dpi = std::atof(arg.c_str() + 4);
+            const std::string flags = arg.substr(c1 + 1, c2 - c1 - 1);
+            o.transparent = flags.find('t') != std::string::npos;
+            o.grayscale = flags.find('g') != std::string::npos;
+            o.trim = flags.find('m') != std::string::npos;
+            o.trimMargin = 10;
+            ok = doc->exportPng(arg.substr(c2 + 1), 0, o, error);
+        } else if (arg.rfind("slides:", 0) == 0) {
+            // slides:VERSES:PATH (0: as detected), other options as they are at first
+            const noqt::SlidesInfo info = doc->slidesInfo();
+            std::printf("lyric lines %d, lines per verse %d, chorus in measure %d, repeats %d\n", info.lyricLines, info.linesPerVerse,
+                        info.chorusMeasure, info.hasRepeats);
+            noqt::SlidesOptions o;
+            const int verses = std::atoi(arg.c_str() + 7);
+            o.linesPerVerse = info.linesPerVerse;
+            o.verses = verses > 0 ? verses : (info.lyricLines + info.linesPerVerse - 1) / info.linesPerVerse;
+            o.expandRepeats = info.hasRepeats;
+            o.chorusOnNewSlide = info.chorusMeasure > 0;
+            ok = doc->saveSlides(o, arg.substr(arg.find(':', 7) + 1), error);
         } else if (arg.rfind("add:", 0) == 0) {
             ok = doc->add(arg.substr(4));
         } else if (arg == "addables") {

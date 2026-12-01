@@ -56,6 +56,8 @@ private:
     struct DevPath;
 
     void renderItem(const muse::draw::DrawData& dd, const muse::draw::DrawData::Item& item, Target& t);
+    //! Splits a path (in pixels) into the dashes of a pen
+    static void dash(const DevPath& path, const std::vector<double>& pattern, DevPath& out);
     void fill(const DevPath& path, const muse::draw::Color& color, bool evenOdd, Target& t);
     void stroke(const DevPath& path, const muse::draw::Pen& pen, double penScale, Target& t);
 

@@ -273,17 +273,110 @@ void PageRasterizer::fill(const DevPath& path, const Color& color, bool evenOdd,
     }
 }
 
+void PageRasterizer::dash(const DevPath& path, const std::vector<double>& pattern, DevPath& out)
+{
+    for (size_t c = 0; c < path.ends.size(); ++c) {
+        // the contour as a polyline
+        const size_t start = c == 0 ? 0 : path.ends[c - 1] + 1;
+        const size_t end = path.ends[c];
+        std::vector<std::pair<double, double> > line;
+        auto at = [&](size_t i) {
+            const FT_Vector& v = path.pts[i <= end ? i : start];
+            return std::make_pair(static_cast<double>(v.x), static_cast<double>(v.y));
+        };
+        line.push_back(at(start));
+        const int STEPS = 16;
+        size_t i = start + 1;
+        while (i <= end) {
+            const auto p0 = line.back();
+            const auto tag = FT_CURVE_TAG(path.tags[i]);
+            if (tag == FT_CURVE_TAG_CONIC) {
+                const auto p1 = at(i), p2 = at(i + 1);
+                for (int k = 1; k <= STEPS; ++k) {
+                    const double s = double(k) / STEPS, r = 1 - s;
+                    line.push_back({ r * r * p0.first + 2 * r * s * p1.first + s * s * p2.first,
+                                     r * r * p0.second + 2 * r * s * p1.second + s * s * p2.second });
+                }
+                i += 2;
+            } else if (tag == FT_CURVE_TAG_CUBIC) {
+                const auto p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+                for (int k = 1; k <= STEPS; ++k) {
+                    const double s = double(k) / STEPS, r = 1 - s;
+                    line.push_back({ r * r * r * p0.first + 3 * r * r * s * p1.first + 3 * r * s * s * p2.first + s * s * s * p3.first,
+                                     r * r * r * p0.second + 3 * r * r * s * p1.second + 3 * r * s * s * p2.second + s * s * s * p3.second });
+                }
+                i += 3;
+            } else {
+                line.push_back(at(i));
+                ++i;
+            }
+        }
+        if (path.closed[c]) {
+            line.push_back(at(start));
+        }
+        // its dashes
+        std::vector<std::vector<std::pair<double, double> > > dashes(1);
+        dashes.back().push_back(line[0]);
+        size_t k = 0;
+        double left = pattern[0] * 64.0;
+        for (size_t p = 1; p < line.size(); ++p) {
+            double x = line[p - 1].first, y = line[p - 1].second;
+            double length = std::hypot(line[p].first - x, line[p].second - y);
+            while (length > left) {
+                const double f = left / length;
+                x += (line[p].first - x) * f;
+                y += (line[p].second - y) * f;
+                length -= left;
+                k = (k + 1) % pattern.size();
+                left = std::max(pattern[k] * 64.0, 1.0);
+                if (k % 2 == 0) {
+                    dashes.emplace_back(); // a dash starts; otherwise one ends
+                }
+                dashes.back().push_back({ x, y });
+            }
+            left -= length;
+            if (k % 2 == 0) {
+                dashes.back().push_back(line[p]);
+            }
+        }
+        for (const auto& d : dashes) {
+            if (d.size() < 2) {
+                continue;
+            }
+            for (const auto& p : d) {
+                out.pts.push_back({ static_cast<FT_Pos>(std::lround(p.first)), static_cast<FT_Pos>(std::lround(p.second)) });
+                out.tags.push_back(FT_CURVE_TAG_ON);
+            }
+            out.ends.push_back(out.pts.size() - 1);
+            out.closed.push_back(false);
+        }
+    }
+}
+
 void PageRasterizer::stroke(const DevPath& path, const Pen& pen, double penScale, Target& t)
 {
     if (path.ends.empty() || pen.style() == PenStyle::NoPen || pen.color().alpha() == 0) {
         return;
     }
-    if (pen.style() != PenStyle::SolidLine) {
-        ++t.stats->dashedAsSolid;
-    }
-
     // Width 0 is a cosmetic pen: one device pixel, whatever the scale
     const double widthPx = pen.widthF() <= 0.0 ? 1.0 : pen.widthF() * penScale * t.scale;
+    if (pen.style() != PenStyle::SolidLine) {
+        std::vector<double> pattern = pen.dashPattern(); // in pen widths
+        double total = 0.0;
+        for (double& p : pattern) {
+            p *= std::max(widthPx, 0.5);
+            total += p;
+        }
+        if (total > 1.0 && pattern.size() % 2 == 0) {
+            static const Transform none;
+            DevPath dashes(none, t);
+            dash(path, pattern, dashes);
+            Pen solid = pen;
+            solid.setStyle(PenStyle::SolidLine);
+            stroke(dashes, solid, penScale, t);
+            return;
+        }
+    }
     const FT_Fixed radius = std::max<FT_Fixed>(1, static_cast<FT_Fixed>(std::lround(widthPx * 32.0))); // half width, 26.6
     FT_Stroker_Set(m_stroker, radius, capStyle(pen.capStyle()), joinStyle(pen.joinStyle()), 4 << 16);
 

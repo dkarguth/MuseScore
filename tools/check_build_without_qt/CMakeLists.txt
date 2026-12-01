@@ -96,6 +96,7 @@ add_library(noqt_engine STATIC
     properties.cpp
     styles.cpp
     addnotation.cpp
+    slides.cpp
     renderstats.h
     stdfilesystem.cpp
     stdfilesystem.h
@@ -103,6 +104,10 @@ add_library(noqt_engine STATIC
     applicationstub.h
     textoutliner.cpp
     textoutliner.h
+    pdfexport.cpp
+    pdfexport.h
+    pngexport.cpp
+    pngexport.h
     svgexport.cpp
     svgexport.h
     raster.cpp
@@ -182,6 +187,7 @@ if (WX_CONFIG)
 
     add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h
         composer/propertiespanel.cpp composer/propertiespanel.h
+        composer/exportdialog.cpp composer/exportdialog.h composer/slidesdialog.cpp composer/slidesdialog.h
         composer/styledialog.cpp composer/styledialog.h composer/scorepropertiesdialog.cpp composer/scorepropertiesdialog.h
         composer/splitmeasuresdialog.cpp composer/splitmeasuresdialog.h
         composer/audio.cpp composer/audio.h ${WIN2K_COMPAT_SOURCES})
