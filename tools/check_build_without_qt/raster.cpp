@@ -391,9 +391,9 @@ void PageRasterizer::renderItem(const DrawData& dd, const DrawData::Item& item, 
 }
 
 void PageRasterizer::render(const DrawData& data, double scale, double originX, double originY,
-                            uint8_t* rgb, int width, int height, int stride, RenderStats& stats)
+                            uint8_t* rgb, int width, int height, int stride, RenderStats& stats, bool clear)
 {
-    for (int y = 0; y < height; ++y) {
+    for (int y = 0; clear && y < height; ++y) {
         std::memset(rgb + static_cast<ptrdiff_t>(y) * stride, 255, static_cast<size_t>(width) * 3);
     }
     Target t { rgb, width, height, stride, scale, originX, originY, &stats };

@@ -103,6 +103,45 @@ enum class Command {
     AppendMeasure,                                    // one measure at the end of the score
     InsertMeasure,                                    // one measure before the selection
     DeleteMeasures,                                   // the measures of the selection
+
+    // Clipboard (inside the composer; MuseScore's copy format)
+    Copy, Cut, Paste,
+    SelectAll,
+    RepeatSelection,                                  // the selection again after itself (in note input: the last chord)
+
+    // Notation
+    Slur,                                             // from the selection; in note input, started or ended
+    Flip,                                             // stems, ties, slurs: the other way
+    DoubleSharp, DoubleFlat,
+    Tuplet2, Tuplet3, Tuplet4, Tuplet5, Tuplet6, Tuplet7, Tuplet8, Tuplet9, // duplet ... nonuplet
+    DoubleDuration, HalveDuration,                    // the selection, or the next note in note input
+
+    // Systems and measures (first and last of this group: see Impl::isEditingCommand)
+    SystemBreak, PageBreak,                           // toggles, after the selected measure(s)
+    SplitMeasure, SplitMeasureSystemBreak,            // before the selected note or rest
+    JoinMeasures,
+    TimeDelete,                                       // the selected range, closing the gap
+    MarkChorusStart,                                  // the fork's chorus tag
+    Implode,                                          // the selected staves onto the first
+    DoubleStem,                                       // the fork's: both voices on one note
+
+    // Look and selection
+    ToggleVisible,
+    BreakBeams, AutoBeams,                            // in note input, BreakBeams toggles it for the next notes
+    SelectSimilar, SelectSimilarStaff,
+    FillTitleFrame,                                   // from the score's properties
+};
+
+//! How a click selects: alone, added to the selection (Ctrl), or as a range up to it (Shift)
+enum class SelectMode { Single, Add, Range };
+
+//! Split Measures At...: each selected measure into two
+struct SplitMeasuresOptions {
+    int amount = 1;             // amount x 1/unit notes
+    int unit = 4;
+    bool fromEnd = true;        // counted from the end of the measure
+    bool systemBreak = true;    // between the two parts
+    bool excludeSecondFromCount = true;
 };
 
 //! A new score (File > New): a template score emptied and given these settings, as
@@ -137,11 +176,12 @@ struct InputStatus {
     bool hasDuration = false;   // false: none in common (or nothing selected)
     int dots = 0;
     enum class Accidental {
-        None, Sharp, Flat, Natural,
+        None, Sharp, Flat, Natural, DoubleSharp, DoubleFlat,
     };
     Accidental accidental = Accidental::None;
     bool rest = false;          // only rests selected (in note input: rest mode)
     bool tie = false;           // the selected notes are all tied to the next
+    bool slur = false;          // in note input: a slur follows the notes entered
     int voice = -1;             // 0-3; -1: none in common
 };
 
@@ -184,6 +224,34 @@ struct Playback {
     double length = 0.0;
 };
 
+//! A property of the selected elements, for a properties panel
+struct Property {
+    enum class Kind { Toggle, Number, Choice, Text, Font, Colour };
+    std::string id;
+    std::string section;        // "General", "Lyrics"...: properties come in order of sections
+    std::string label;
+    Kind kind = Kind::Toggle;
+    bool mixed = false;         // the elements differ; the value is the first one's
+    bool isDefault = true;      // as the style (or MuseScore) sets it, for all of them
+    // the value, according to the kind
+    bool on = false;
+    double number = 0.0;
+    int choice = -1;            // index into choices; -1: none of them
+    std::string text;           // Text, Font: UTF-8; Colour: #rrggbb
+    std::vector<std::string> choices;
+    double min = 0.0;
+    double max = 0.0;
+    double step = 1.0;
+    int decimals = 0;
+    std::string unit;           // "sp", "mm", "%"...
+};
+
+//! The pages of a style dialog, for Document::styleProperties()
+std::vector<std::string> stylePages();
+
+//! The font families scores can use, sorted
+std::vector<std::string> fontFamilies();
+
 //! A loaded, laid-out score
 class Document
 {
@@ -202,17 +270,35 @@ public:
     // --- Editing (the proof of concept: selection, pitch, undo/redo) ---
 
     //! Selects the topmost selectable element at (x, y) on a page (engraving units,
-    //! page coordinates). Returns false, with nothing selected, if there is none.
-    bool selectAt(size_t page, double x, double y);
+    //! page coordinates), or else the measure there. Returns false if there is none
+    //! (Single: with nothing selected).
+    bool selectAt(size_t page, double x, double y, SelectMode mode = SelectMode::Single);
+    //! Selects the nth chord (its top note) or rest of a staff's first voice, from 0
+    bool selectChordRest(size_t staff, size_t n);
+    //! Selects the nth element of a type ("BarLine", "Fermata"...), from 0; for tests
+    bool selectElement(const std::string& type, size_t n);
     void clearSelection();
     bool hasSelection() const;
     std::vector<PageRect> selectionRects() const;
     std::string selectionDescription() const;
+    //! Tells selections apart (e.g. two notes of the same pitch); 0: not a single element
+    uintptr_t selectionId() const;
 
     //! Runs a command; false if it doesn't apply now (e.g. nothing selected), so the
     //! UI can use the key for something else (like scrolling)
     bool execute(Command command);
     bool canExecute(Command command) const;
+    //! Why the last command did nothing, if there is something to tell (then cleared)
+    std::string takeMessage();
+
+    bool canSplitMeasures() const;
+    //! The beat unit (4: quarter) of the selected measure
+    int selectedMeasureBeatUnit() const;
+    bool splitMeasures(const SplitMeasuresOptions& options);
+
+    //! What is drawn besides the printed score: invisible elements (grey), formatting
+    //! marks (breaks, the chorus tag...) and frame outlines. All on at first, as in MuseScore.
+    void setShown(bool invisible, bool formatting, bool frames);
 
     //! Adds measures at the end of the score, or before the selection; false if
     //! nothing changed (e.g. nothing selected to insert before)
@@ -224,6 +310,71 @@ public:
     //! e.g. "Quarter, voice 1, sharp"
     std::string inputStateDescription() const;
     InputStatus inputStatus() const;
+
+    // --- Properties of the selection ---
+
+    std::vector<Property> selectionProperties() const;
+    //! Gives all selected elements that have the property (by its id) its value; undoable
+    bool setSelectionProperty(const Property& property);
+    bool resetSelectionProperty(const std::string& id);
+    //! Changes when the selection or the score does
+    size_t selectionSignature() const;
+
+    // --- Style and page settings, score properties ---
+
+    std::vector<Property> styleProperties(const std::string& page) const;
+    //! Settings whose names contain all the words: also those on no page
+    std::vector<Property> searchStyles(const std::string& words, size_t limit) const;
+    bool setStyleProperty(const Property& property);
+    bool resetStyleProperty(const std::string& id);
+    //! Changes between these are one undoable step, or all taken back (a dialog's Cancel)
+    void beginStyleEdit();
+    void endStyleEdit(bool keep);
+    //! Style files (.mss), as MuseScore's
+    bool loadStyle(const std::string& path, std::string& error);
+    bool saveStyle(const std::string& path, std::string& error) const;
+
+    //! Title, composer... (the texts' `id`s are MuseScore's property names)
+    std::vector<Property> scoreProperties() const;
+    bool setScoreProperties(const std::vector<Property>& properties, bool fillTitleFrame);
+
+    // --- Text editing: lyrics, as in MuseScore ---
+
+    //! Keys that work inside an edited text
+    enum class TextKey { Left, Right, Up, Down, Home, End, Backspace, Delete, Enter };
+    //! Moves between lyrics while editing one; MuseScore's keys in brackets
+    enum class LyricsMove {
+        NextWord,       // to the next note, ending the word [Space]
+        PrevWord,       // to the previous note [Shift+Space]
+        Next,           // to the next note, keeping the syllables [Right at the end of a lyric]
+        Prev,           // [Left at the start of a lyric]
+        NextSyllable,   // to the next note, with a hyphen [-]
+        Melisma,        // to the next note, extending the syllable over it [_]
+        VerseUp,        // [Up]
+        VerseDown,      // [Down]
+        AddVerse,       // a verse below, on the same note [Enter]
+    };
+
+    //! Lyrics (Ctrl+L): a lyric under the selected note or rest (verse 1, or the
+    //! verse of a selected lyric), edited. Ends note input.
+    bool startLyrics();
+    //! A new lyric on the song's first note starts with its verse's number (on at first)
+    void setAutoVerseNumbers(bool on);
+    //! Edits the text at a page position (a double click); false if there is none
+    bool editTextAt(size_t page, double x, double y);
+    bool isEditingText() const;
+    bool isEditingLyrics() const;
+    //! A key in the edited text. False if it doesn't apply there, e.g. Left at the
+    //! start of a lyric: the UI then moves to the previous lyric (LyricsMove::Prev),
+    //! as MuseScore does.
+    bool textKey(TextKey key, bool shift, bool ctrl);
+    //! Typed characters, inserted at the cursor
+    bool insertText(const std::string& utf8);
+    bool lyricsMove(LyricsMove move);
+    //! Ends editing; an empty text is removed
+    void endEditText();
+    //! The text cursor, a thin rectangle; false when not editing
+    bool textCursorRect(PageRect& rect) const;
 
     // --- Playback ---
 
@@ -252,6 +403,13 @@ public:
     //! into a 24-bit RGB buffer. scale: pixels per engraving unit.
     void renderRgb(size_t page, double scale, double originX, double originY,
                    uint8_t* rgb, int width, int height, int stride, RenderStats& stats) const;
+    //! Draws the selected elements of a page over a render of it (same arguments) as
+    //! MuseScore shows them: in their voice's colour.
+    void renderSelection(size_t page, double scale, double originX, double originY,
+                         uint8_t* rgb, int width, int height, int stride) const;
+    bool isRangeSelection() const;
+    //! A range selection's outline: one box per system, around the selected staves
+    std::vector<PageRect> rangeRects() const;
 
 private:
     Document();

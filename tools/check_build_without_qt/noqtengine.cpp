@@ -21,6 +21,7 @@
  */
 
 #include "noqtengine.h"
+#include "documentimpl.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -31,6 +32,8 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_SFNT_NAMES_H
+#include FT_TRUETYPE_IDS_H
 
 #include "global/modularity/ioc.h"
 
@@ -48,6 +51,10 @@
 #include "engraving/dom/rest.h"
 #include "engraving/dom/repeatlist.h"
 #include "engraving/dom/tie.h"
+#include "engraving/dom/slur.h"
+#include "engraving/dom/tuplet.h"
+#include "engraving/infrastructure/imimedata.h"
+#include "engraving/rw/xmlreader.h"
 #include "engraving/dom/box.h"
 #include "engraving/dom/part.h"
 #include "engraving/dom/factory.h"
@@ -58,6 +65,8 @@
 #include "engraving/infrastructure/mscio.h"
 #include "engraving/dom/chord.h"
 #include "engraving/dom/input.h"
+#include "engraving/dom/drumset.h"
+#include "engraving/dom/instrtemplate.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/segment.h"
 #include "engraving/dom/staff.h"
@@ -93,6 +102,7 @@ static const std::string MODULE = "noqtengine";
 
 // Folder laid out like the source tree with the engine's resources (see EngineOptions)
 static std::string g_resourceRoot;
+static std::set<std::string> g_fontFamilies; // for fontFamilies()
 
 static void setupFonts(const std::shared_ptr<IFontsDatabase>& fdb, const std::shared_ptr<EngravingFontsProvider>& efp)
 {
@@ -133,6 +143,11 @@ static void setupFonts(const std::shared_ptr<IFontsDatabase>& fdb, const std::sh
     fdb->addFont(FontDataKey(u"MscoreBC"), ":/fonts/mscore-BC.ttf");
     fdb->addFont(FontDataKey(u"Campania"), ":/fonts/campania/Campania.otf");
 
+    // Formatting marks (system breaks...), in MuseScore's UI icons
+    const std::string icons = g_resourceRoot + "/src/framework/ui/data/MusescoreIcon.ttf";
+    fdb->addFont(FontDataKey(u"MusescoreIcon"), io::path_t(icons));
+    fdb->setDefaultFont(Font::Type::Icon, FontDataKey(u"MusescoreIcon"));
+
     fdb->setDefaultFont(Font::Type::Unknown, FontDataKey(u"Edwin"));
     fdb->setDefaultFont(Font::Type::Text, FontDataKey(u"Edwin"));
     fdb->setDefaultFont(Font::Type::Tablature, FontDataKey(u"FreeSerif"));
@@ -148,6 +163,34 @@ static void setupFonts(const std::shared_ptr<IFontsDatabase>& fdb, const std::sh
 //! (via fontconfig on Linux); MuseScore's own font database only knows fonts
 //! registered explicitly.
 using SystemFonts = std::map<std::string, std::map<std::pair<bool, bool>, std::string> >;
+
+//! The family name Windows programs show (name 1 of the font): FreeType's is the
+//! typographic family where there is one, e.g. "DejaVu Sans" for "DejaVu Sans Condensed"
+static std::string windowsFamilyName(FT_Face face)
+{
+    std::string result;
+    const FT_UInt count = FT_Get_Sfnt_Name_Count(face);
+    for (FT_UInt i = 0; i < count; ++i) {
+        FT_SfntName name;
+        if (FT_Get_Sfnt_Name(face, i, &name) != 0 || name.name_id != TT_NAME_ID_FONT_FAMILY
+            || name.platform_id != TT_PLATFORM_MICROSOFT || name.encoding_id != TT_MS_ID_UNICODE_CS) {
+            continue;
+        }
+        const bool english = name.language_id == TT_MS_LANGID_ENGLISH_UNITED_STATES;
+        if (!english && !result.empty()) {
+            continue;
+        }
+        String s; // UTF-16, big endian
+        for (FT_UInt k = 0; k + 1 < name.string_len; k += 2) {
+            s.append(Char(static_cast<char16_t>((name.string[k] << 8) | name.string[k + 1])));
+        }
+        result = s.toStdString();
+        if (english) {
+            break;
+        }
+    }
+    return result;
+}
 
 static SystemFonts scanSystemFonts()
 {
@@ -199,6 +242,10 @@ static SystemFonts scanSystemFonts()
                 } else {
                     styles.emplace(key, e.path().u8string()); // only if nothing better yet
                 }
+                const std::string windowsName = windowsFamilyName(face);
+                if (!windowsName.empty() && windowsName != face->family_name) {
+                    fonts[windowsName][key] = e.path().u8string();
+                }
             }
             FT_Done_Face(face);
         }
@@ -227,7 +274,7 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
 {
     static bool inited = false;
     if (inited) {
-        error = "engine already initialised";
+        error = "engine already initialized";
         return false;
     }
 
@@ -271,6 +318,14 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
             addFamily(fontsDatabase, f.first, f.second);
         }
     }
+    for (const auto& f : systemFonts) {
+        if (f.first[0] != '.') {
+            g_fontFamilies.insert(f.first);
+        }
+    }
+    for (const char* family : { "Edwin", "FreeSerif", "FreeSans", "Campania", "Leland Text", "Bravura Text" }) {
+        g_fontFamilies.insert(family);
+    }
     if (info) {
         info->systemFontFamilies = systemFonts.size();
     }
@@ -294,6 +349,13 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
 
     DefaultStyle::instance()->init(io::path_t(), io::path_t(), SizeF(210.0 / INCH, 297.0 / INCH));
     StaffType::initStaffTypes(Color::BLACK);
+    Drumset::initDrumset();
+    // Without these, a score's instrument order loses entries when it is saved
+    if (!loadInstrumentTemplates(":/engraving/instruments/instruments.xml")
+        || !loadInstrumentTemplates(":/engraving/instruments/orders.xml")) {
+        error = "instruments not found in " + root;
+        return false;
+    }
 
     inited = true;
     return true;
@@ -301,38 +363,42 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
 
 // --- Document ---------------------------------------------------------------
 
-struct noqt::Document::Impl {
-    MasterScore* score = nullptr;
-    std::vector<std::shared_ptr<DrawData> > pages; // recorded drawing, one per page
-    mutable std::unique_ptr<PageRasterizer> rasterizer;
-    size_t savedUndoIndex = 0; // undo stack position when opened or last saved
-    size_t revision = 0;       // counts repaint()s
-
-    ~Impl() { delete score; }
-
-    //! Paints each page into recorded draw commands; exports and renders replay them.
-    //! Painted as for printing: selection is shown by the UI, not in the page.
-    void repaint()
-    {
-        pages.clear();
-        ++revision;
-        for (size_t pi = 0; pi < score->pages().size(); ++pi) {
-            auto provider = std::make_shared<BufferedPaintProvider>();
-            {
-                Painter painter(provider, "page");
-                rendering::IScoreRenderer::ScorePaintOptions opt;
-                opt.isSetViewport = false;
-                opt.isMultiPage = false;
-                opt.isPrinting = true;
-                opt.fromPage = static_cast<int>(pi);
-                opt.toPage = static_cast<int>(pi);
-                rendering::score::Paint::paintScore(&painter, score, opt);
-                painter.endDraw();
-            }
-            pages.push_back(provider->drawData());
+void noqt::Document::Impl::repaint()
+{
+    pages.clear();
+    ++revision;
+    // the selection's colours mustn't stay in the pages: it changes without a repaint
+    std::vector<EngravingItem*> selected;
+    for (EngravingItem* e : score->selection().elements()) {
+        if (e->selected()) {
+            e->setSelected(false);
+            selected.push_back(e);
         }
     }
-};
+    for (size_t pi = 0; pi < score->pages().size(); ++pi) {
+        pages.push_back(paintPage(pi, false));
+    }
+    for (EngravingItem* e : selected) {
+        e->setSelected(true);
+    }
+}
+
+std::shared_ptr<DrawData> noqt::Document::Impl::paintPage(size_t page, bool printing) const
+{
+    auto provider = std::make_shared<BufferedPaintProvider>();
+    {
+        Painter painter(provider, "page");
+        rendering::IScoreRenderer::ScorePaintOptions opt;
+        opt.isSetViewport = false;
+        opt.isMultiPage = false;
+        opt.isPrinting = printing;
+        opt.fromPage = static_cast<int>(page);
+        opt.toPage = static_cast<int>(page);
+        rendering::score::Paint::paintScore(&painter, score, opt);
+        painter.endDraw();
+    }
+    return provider->drawData();
+}
 
 noqt::Document::Document()
     : m(std::make_unique<Impl>())
@@ -409,7 +475,7 @@ bool noqt::Document::writeSvg(size_t page, const std::string& path, RenderStats&
         return false;
     }
     const PageInfo info = this->page(page);
-    return ::writeSvg(*m->pages[page], SizeF(info.width, info.height), path, stats);
+    return ::writeSvg(*m->paintPage(page, true), SizeF(info.width, info.height), path, stats);
 }
 
 void noqt::Document::renderRgb(size_t page, double scale, double originX, double originY,
@@ -426,6 +492,7 @@ void noqt::Document::renderRgb(size_t page, double scale, double originX, double
 
 bool noqt::Document::save(const std::string& path, std::string& error)
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     // Written to memory first, then to disk through IFileSystem (as hymnal::saveAsMscz)
     io::Buffer buffer;
     MscWriter::Params params;
@@ -458,7 +525,7 @@ bool noqt::Document::save(const std::string& path, std::string& error)
 
 // --- Editing ------------------------------------------------------------------
 
-namespace {
+namespace noqt::detail {
 const Page* pageOf(const EngravingItem* e)
 {
     const EngravingItem* p = e->findAncestor(ElementType::PAGE);
@@ -477,10 +544,16 @@ size_t pageIndex(const MasterScore* score, const Page* page)
 }
 }
 
-bool noqt::Document::selectAt(size_t pageIdx, double x, double y)
+using noqt::detail::pageOf;
+using noqt::detail::pageIndex;
+
+bool noqt::Document::selectAt(size_t pageIdx, double x, double y, SelectMode mode)
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     MasterScore* score = m->score;
-    score->deselectAll();
+    if (mode == SelectMode::Single) {
+        score->deselectAll();
+    }
     if (pageIdx >= score->pages().size()) {
         return false;
     }
@@ -492,28 +565,148 @@ bool noqt::Document::selectAt(size_t pageIdx, double x, double y)
     EngravingItem* best = nullptr;
     double bestArea = 0.0;
     for (EngravingItem* e : page->items(area)) {
-        if (!e->selectable() || !e->visible() || e->isPage() || e->isSystem() || e->isStaffLines()) {
+        if (!e->selectable() || (!e->visible() && !score->isShowInvisible()) || e->isMeasure() || e->isPage() || e->isSystem() || e->isStaffLines()) {
             continue;
         }
         const RectF b = e->pageBoundingRect();
         const double a = b.width() * b.height();
+        // a frame only where there is nothing else
+        if (best && best->isBox() != e->isBox()) {
+            if (best->isBox()) {
+                best = e;
+                bestArea = a;
+            }
+            continue;
+        }
         if (!best || e->z() > best->z() || (e->z() == best->z() && a < bestArea)) {
             best = e;
             bestArea = a;
         }
     }
+    staff_idx_t staff = best ? best->staffIdx() : muse::nidx;
+    if (!best) {
+        best = m->measureAt(pageIdx, x, y, staff); // selects the measure as a range
+    }
     if (!best) {
         return false;
     }
-    score->select(best, SelectType::SINGLE, best->staffIdx());
+    if (mode == SelectMode::Add && best->selected() && !best->isMeasure()) {
+        score->deselect(best);
+    } else {
+        if (mode == SelectMode::Add && score->selection().isRange()) {
+            score->selection().setState(SelState::LIST); // as NotationInteraction::doSelect
+        }
+        const SelectType types[] = { SelectType::SINGLE, SelectType::ADD, SelectType::RANGE };
+        score->select(best, types[static_cast<int>(mode)], staff);
+    }
+    score->update(); // a range selection is completed here
     if (!score->inputState().noteEntryMode()) {
         score->inputState().update(score->selection()); // as the app on selection changes
     }
     return true;
 }
 
+void noqt::Document::renderSelection(size_t page, double scale, double originX, double originY,
+                                     uint8_t* rgb, int width, int height, int stride) const
+{
+    const Selection& sel = m->score->selection();
+    if (page >= m->pages.size()) {
+        return;
+    }
+    const Page* p = m->score->pages()[page];
+    auto provider = std::make_shared<BufferedPaintProvider>();
+    {
+        Painter painter(provider, "selection");
+        rendering::PaintOptions opt; // not printing: selected items in their selection colour
+        for (const EngravingItem* e : sel.elements()) {
+            if (pageOf(e) == p) {
+                rendering::score::Paint::paintItem(painter, e, opt);
+            }
+        }
+        painter.endDraw();
+    }
+    if (!m->rasterizer) {
+        m->rasterizer = std::make_unique<PageRasterizer>();
+    }
+    RenderStats stats;
+    m->rasterizer->render(*provider->drawData(), scale, originX, originY, rgb, width, height, stride, stats, false);
+}
+
+bool noqt::Document::isRangeSelection() const
+{
+    return m->score->selection().isRange();
+}
+
+std::vector<noqt::PageRect> noqt::Document::rangeRects() const
+{
+    // as MuseScore draws a range: per system, a box around the selected staves
+    // from the first selected element to the last
+    std::vector<PageRect> rects;
+    const Selection& sel = m->score->selection();
+    if (!sel.isRange()) {
+        return rects;
+    }
+    std::map<const System*, RectF> spans;
+    for (const EngravingItem* e : sel.elements()) {
+        const EngravingItem* s = e->findAncestor(ElementType::SYSTEM);
+        if (!s) {
+            continue;
+        }
+        const RectF b = e->pageBoundingRect();
+        auto it = spans.find(toSystem(s));
+        if (it == spans.end()) {
+            spans[toSystem(s)] = b;
+        } else {
+            it->second = it->second.united(b);
+        }
+    }
+    const double sp = m->score->style().spatium();
+    for (const auto& span : spans) {
+        const System* system = span.first;
+        const staff_idx_t first = sel.staffStart();
+        const staff_idx_t last = sel.staffEnd() - 1;
+        if (last >= system->staves().size()) {
+            continue;
+        }
+        const size_t pi = pageIndex(m->score, system->page());
+        if (pi == SIZE_MAX) {
+            continue;
+        }
+        const double top = system->staffYpage(first) - sp;
+        const double bottom = system->staffYpage(last) + m->score->staff(last)->staffHeight(sel.tickStart()) + sp;
+        const double left = span.second.left() - 0.5 * sp;
+        const double right = span.second.right() + 0.5 * sp;
+        rects.push_back({ pi, left, top, right - left, bottom - top });
+    }
+    return rects;
+}
+
+bool noqt::Document::selectChordRest(size_t staff, size_t n)
+{
+    m->endEditText(); // as MuseScore, anything else ends text editing
+    MasterScore* score = m->score;
+    const track_idx_t track = staff2track(static_cast<staff_idx_t>(staff));
+    size_t i = 0;
+    for (Segment* s = score->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+        EngravingItem* e = s->element(track);
+        if (!e || i++ != n) {
+            continue;
+        }
+        if (e->isChord()) {
+            e = toChord(e)->upNote();
+        }
+        score->select(e, SelectType::SINGLE, e->staffIdx());
+        if (!score->inputState().noteEntryMode()) {
+            score->inputState().update(score->selection());
+        }
+        return true;
+    }
+    return false;
+}
+
 void noqt::Document::clearSelection()
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     m->score->deselectAll();
 }
 
@@ -534,6 +727,11 @@ std::vector<noqt::PageRect> noqt::Document::selectionRects() const
         rects.push_back({ pi, b.x(), b.y(), b.width(), b.height() });
     }
     return rects;
+}
+
+uintptr_t noqt::Document::selectionId() const
+{
+    return reinterpret_cast<uintptr_t>(m->score->selection().element());
 }
 
 std::string noqt::Document::selectionDescription() const
@@ -598,6 +796,8 @@ bool startsNoteInput(noqt::Command c)
     case noqt::Command::Sharp:
     case noqt::Command::Flat:
     case noqt::Command::Natural:
+    case noqt::Command::DoubleSharp:
+    case noqt::Command::DoubleFlat:
         return true;
     default:
         break;
@@ -618,6 +818,181 @@ Pad durationPad(noqt::Command c)
     default: break;
     }
     return Pad::NOTE0; // breve
+}
+
+bool isTupletCommand(noqt::Command c)
+{
+    return c >= noqt::Command::Tuplet2 && c <= noqt::Command::Tuplet9;
+}
+
+// --- Clipboard: MuseScore's copy format, kept inside the composer -----------------
+
+struct Clipboard {
+    std::string mimeType;
+    muse::ByteArray data;
+};
+
+Clipboard& clipboard()
+{
+    static Clipboard c;
+    return c;
+}
+
+class ClipboardMimeData : public IMimeData
+{
+public:
+    std::vector<std::string> formats() const override { return { clipboard().mimeType }; }
+    bool hasFormat(const std::string& mimeType) const override { return !clipboard().data.empty() && mimeType == clipboard().mimeType; }
+    muse::ByteArray data(const std::string& mimeType) const override
+    {
+        return hasFormat(mimeType) ? clipboard().data : muse::ByteArray();
+    }
+    bool hasImage() const override { return false; }
+    std::shared_ptr<muse::draw::Pixmap> imageData() const override { return nullptr; }
+};
+
+//! As NotationInteraction::doAddSlur: per staff of a range, from its first chord to
+//! its last; else from the first selected chord to the last, or to the next one.
+//! (MuseScore then lets you drag the end of a single new slur; here it stays on
+//! the next chord.) The last slur added, or none.
+Slur* addSlurs(MasterScore* score)
+{
+    const Selection& sel = score->selection();
+    std::vector<std::pair<ChordRest*, ChordRest*> > spans;
+    auto widen = [](EngravingItem* e, ChordRest*& first, ChordRest*& last) {
+        if (e->isNote()) {
+            e = toNote(e)->chord();
+        }
+        if (!e->isChord() || toChord(e)->isTrillCueNote()) {
+            return;
+        }
+        ChordRest* cr = toChordRest(e);
+        if (!first || cr->tick() < first->tick()) {
+            first = cr;
+        }
+        if (!last || cr->tick() > last->tick()) {
+            last = cr;
+        }
+    };
+    if (sel.isRange()) {
+        for (track_idx_t track = staff2track(sel.staffStart()); track < staff2track(sel.staffEnd()); ++track) {
+            ChordRest* first = nullptr;
+            ChordRest* last = nullptr;
+            for (EngravingItem* e : sel.uniqueElements()) {
+                if (e->track() == track) {
+                    widen(e, first, last);
+                }
+            }
+            if (first && first != last) {
+                spans.emplace_back(first, last);
+            }
+        }
+    } else {
+        ChordRest* first = nullptr;
+        ChordRest* last = nullptr;
+        for (EngravingItem* e : sel.uniqueElements()) {
+            widen(e, first, last);
+        }
+        if (first) {
+            spans.emplace_back(first, last == first ? nullptr : last);
+        }
+    }
+    Slur* added = nullptr;
+    for (const auto& span : spans) {
+        const Slur* existing = span.first->slur(span.second);
+        if (!existing || existing->slurDirection() != DirectionV::AUTO) {
+            added = score->addSlur(span.first, span.second, nullptr);
+        }
+    }
+    return added;
+}
+
+//! As NotationInteraction::repeatSelection (inside an undoable command)
+bool repeatSelection(MasterScore* score)
+{
+    const Selection& sel = score->selection();
+    InputState& is = score->inputState();
+    if (is.noteEntryMode() && sel.isSingle()) {
+        // the last chord again, at the input position
+        EngravingItem* el = sel.element();
+        if (!el || is.endOfScore()) {
+            return false;
+        }
+        Chord* chord = nullptr;
+        if (el->isNote()) {
+            chord = toNote(el)->chord();
+        } else if (el->isRest()) {
+            for (Segment* s = toRest(el)->segment()->prev1WithElemsOnTrack(el->track()); s;
+                 s = s->prev1WithElemsOnTrack(el->track())) {
+                if (s->element(el->track())->isChord()) {
+                    chord = toChord(s->element(el->track()));
+                    break;
+                }
+            }
+        }
+        if (!chord) {
+            return false;
+        }
+        const std::vector<Note*> notes = chord->notes();
+        for (Note* note : notes) {
+            NoteVal nval = note->noteVal();
+            score->addPitch(nval, note != notes.front());
+        }
+        return true;
+    }
+    if (sel.isList()) {
+        return sel.tickStart() == sel.tickEnd() && score->cmdRepeatListSelection();
+    }
+    if (!sel.isRange() || !sel.canCopy()) {
+        return false;
+    }
+    XmlReader xml(sel.mimeData());
+    Segment* end = sel.endSegment();
+    if (end && end->segmentType() != SegmentType::ChordRest) {
+        end = end->next1(SegmentType::ChordRest);
+    }
+    if (!end) {
+        return false;
+    }
+    const staff_idx_t staff = sel.staffStart();
+    for (track_idx_t track = staff2track(staff); track < staff2track(staff + 1); ++track) {
+        if (EngravingItem* e = end->element(track)) {
+            ChordRest* cr = toChordRest(e);
+            return score->pasteStaff(xml, cr->segment(), cr->staffIdx());
+        }
+    }
+    return false;
+}
+
+//! As NotationActionController::putTuplet(count): count notes in the time of the
+//! next lower power of two, numbered and bracketed as the score's style says
+struct TupletOptions {
+    Fraction ratio;
+    TupletNumberType numberType = TupletNumberType::SHOW_NUMBER;
+    TupletBracketType bracketType = TupletBracketType::AUTO_BRACKET;
+};
+
+TupletOptions tupletOptions(const MasterScore* score, int count)
+{
+    TupletOptions options;
+    options.ratio = Fraction(count, 2); // the denominator is found per note (Tuplet::computeTupletDenominator)
+    options.bracketType = static_cast<TupletBracketType>(score->style().styleI(Sid::tupletBracketType));
+    options.numberType = static_cast<TupletNumberType>(score->style().styleI(Sid::tupletNumberType));
+    return options;
+}
+
+//! As NotationInteraction::canAddTupletToSelectedChordRests
+bool canAddTuplet(const MasterScore* score)
+{
+    for (ChordRest* cr : score->getSelectedChordRests()) {
+        if (cr->isGrace() || (cr->isChord() && toChord(cr)->isTrillCueNote())) {
+            continue;
+        }
+        if (cr->durationType() < TDuration(DurationType::V_512TH) && cr->durationType() != TDuration(DurationType::V_MEASURE)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 //! The note input start position: the selection, else the first note or rest (as
@@ -646,6 +1021,9 @@ bool noqt::Document::isNoteInputMode() const
 
 bool noqt::Document::canExecute(Command command) const
 {
+    if (Impl::isEditingCommand(command)) {
+        return m->canExecuteEditing(command);
+    }
     const bool active = hasSelection() || isNoteInputMode();
     switch (command) {
     case Command::ToggleNoteInput:
@@ -657,6 +1035,15 @@ bool noqt::Document::canExecute(Command command) const
         return hasSelection();
     case Command::Escape:
         return active;
+    case Command::Copy:
+    case Command::Cut:
+        return !isNoteInputMode() && hasSelection() && m->score->selection().canCopy();
+    case Command::Paste:
+        return hasSelection() && !clipboard().data.empty();
+    case Command::SelectAll:
+        return m->score->firstMeasure() != nullptr;
+    case Command::RepeatSelection:
+        return hasSelection();
     case Command::ChordC: case Command::ChordD: case Command::ChordE: case Command::ChordF:
     case Command::ChordG: case Command::ChordA: case Command::ChordB:
         return isNoteInputMode() || (m->score->selection().element() && m->score->selection().element()->isNote());
@@ -670,11 +1057,23 @@ bool noqt::Document::canExecute(Command command) const
 
 bool noqt::Document::execute(Command command)
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     MasterScore* score = m->score;
     if (!canExecute(command)) {
         return false;
     }
     InputState& is = score->inputState();
+    if (Impl::isEditingCommand(command)) {
+        const auto index = score->undoStack()->currentIndex();
+        const bool ok = m->executeEditing(command);
+        if (!is.noteEntryMode()) {
+            is.update(score->selection());
+        }
+        if (score->undoStack()->currentIndex() != index) {
+            m->repaint();
+        }
+        return ok;
+    }
     switch (command) {
     case Command::AppendMeasure:
         return addMeasures(1, false);
@@ -786,9 +1185,15 @@ bool noqt::Document::execute(Command command)
         break;
     case Command::Sharp:
     case Command::Flat:
-    case Command::Natural: {
-        const AccidentalType type = command == Command::Sharp ? AccidentalType::SHARP
-                                    : command == Command::Flat ? AccidentalType::FLAT : AccidentalType::NATURAL;
+    case Command::Natural:
+    case Command::DoubleSharp:
+    case Command::DoubleFlat: {
+        static const std::map<Command, AccidentalType> TYPES = {
+            { Command::Sharp, AccidentalType::SHARP }, { Command::Flat, AccidentalType::FLAT },
+            { Command::Natural, AccidentalType::NATURAL }, { Command::DoubleSharp, AccidentalType::SHARP2 },
+            { Command::DoubleFlat, AccidentalType::FLAT2 },
+        };
+        const AccidentalType type = TYPES.at(command);
         undoable("Toggle accidental", [&]() { score->toggleAccidental(type); });
         break;
     }
@@ -811,6 +1216,86 @@ bool noqt::Document::execute(Command command)
         }
         break;
 
+    case Command::Copy:
+    case Command::Cut:
+        // as NotationInteraction::copySelection / cutSelection
+        clipboard().mimeType = score->selection().mimeType().toStdString();
+        clipboard().data = score->selection().mimeData();
+        if (command == Command::Cut) {
+            undoable("Cut", [&]() { score->cmdDeleteSelection(); });
+        }
+        break;
+    case Command::Paste: {
+        // as NotationInteraction::pasteSelection
+        ClipboardMimeData mime;
+        score->startCmd(TranslatableString("undoableAction", "Paste"));
+        const bool ok = score->cmdPaste(&mime, nullptr, Fraction(1, 1));
+        score->endCmd(!ok);
+        if (!ok) {
+            return false;
+        }
+        break;
+    }
+    case Command::SelectAll:
+        if (is.noteEntryMode()) {
+            endNoteInput();
+        }
+        score->cmdSelectAll();
+        break;
+    case Command::RepeatSelection: {
+        score->startCmd(TranslatableString("undoableAction", "Repeat selection"));
+        const bool ok = repeatSelection(score);
+        score->endCmd(!ok);
+        if (!ok) {
+            return false;
+        }
+        break;
+    }
+    case Command::Slur:
+        // as NotationActionController::addSlur: in note input, a second press ends the slur
+        if (is.noteEntryMode() && is.slur()) {
+            score->deselect(is.slur());
+            is.setSlur(nullptr);
+        } else {
+            const bool single = score->selection().isSingle();
+            Slur* slur = nullptr;
+            undoable("Add slur", [&]() { slur = addSlurs(score); });
+            if (!slur) {
+                return false;
+            }
+            if (is.noteEntryMode()) {
+                // the slur follows the notes entered (NotationNoteInput::addSlur)
+                is.setSlur(slur);
+                if (!slur->spannerSegments().empty()) {
+                    slur->spannerSegments().front()->setSelected(true);
+                }
+            } else if (single && !slur->spannerSegments().empty()) {
+                // as MuseScore, the new slur is selected (to flip it, delete it...)
+                score->select(slur->spannerSegments().front(), SelectType::SINGLE);
+            }
+        }
+        break;
+    case Command::Flip:
+        undoable("Flip direction", [&]() { score->cmdFlip(); });
+        break;
+    case Command::DoubleDuration:
+    case Command::HalveDuration: {
+        // as NotationActionController::double/halveNoteInputDuration
+        const bool twice = command == Command::DoubleDuration;
+        if (is.noteEntryMode()) {
+            undoable(twice ? "Double note input duration" : "Halve note input duration", [&]() {
+                if (twice) {
+                    score->cmdPadNoteIncreaseTAB();
+                } else {
+                    score->cmdPadNoteDecreaseTAB();
+                }
+            });
+        } else {
+            undoable(twice ? "Double duration" : "Halve duration", [&]() { score->cmdIncDecDuration(twice ? -1 : 1, false); });
+        }
+        break;
+    }
+
     case Command::ToggleNoteInput:
         if (is.noteEntryMode()) {
             endNoteInput();
@@ -820,7 +1305,37 @@ bool noqt::Document::execute(Command command)
         break;
 
     default:
-        if (isDurationCommand(command)) {
+        if (isTupletCommand(command)) {
+            // as NotationActionController::putTuplet
+            if (!canAddTuplet(score)) {
+                return false;
+            }
+            const int count = 2 + static_cast<int>(command) - static_cast<int>(Command::Tuplet2);
+            const TupletOptions options = tupletOptions(score, count);
+            if (is.noteEntryMode()) {
+                // NotationNoteInput::addTuplet
+                undoable("Add tuplet", [&]() {
+                    score->expandVoice();
+                    if (ChordRest* cr = is.cr()) {
+                        Fraction ratio = options.ratio;
+                        ratio.setDenominator(Tuplet::computeTupletDenominator(ratio.numerator(), is.ticks()));
+                        score->changeCRlen(cr, is.duration());
+                        score->addTuplet(cr, ratio, options.numberType, options.bracketType);
+                    }
+                });
+            } else {
+                // NotationInteraction::addTupletToSelectedChordRests
+                undoable("Add tuplet", [&]() {
+                    for (ChordRest* cr : score->getSelectedChordRests()) {
+                        if (!cr->isGrace() && !(cr->isChord() && toChord(cr)->isTrillCueNote())) {
+                            Fraction ratio = options.ratio;
+                            ratio.setDenominator(Tuplet::computeTupletDenominator(ratio.numerator(), cr->ticks()));
+                            score->addTuplet(cr, ratio, options.numberType, options.bracketType);
+                        }
+                    }
+                });
+            }
+        } else if (isDurationCommand(command)) {
             undoable("Set duration", [&]() { score->padToggle(durationPad(command)); });
         } else if (isVoiceCommand(command)) {
             const voice_idx_t voice = static_cast<voice_idx_t>(static_cast<int>(command) - static_cast<int>(Command::Voice1));
@@ -980,6 +1495,10 @@ noqt::InputStatus noqt::Document::inputStatus() const
         break;
     case AccidentalType::NATURAL: status.accidental = InputStatus::Accidental::Natural;
         break;
+    case AccidentalType::SHARP2: status.accidental = InputStatus::Accidental::DoubleSharp;
+        break;
+    case AccidentalType::FLAT2: status.accidental = InputStatus::Accidental::DoubleFlat;
+        break;
     default:
         break;
     }
@@ -990,6 +1509,7 @@ noqt::InputStatus noqt::Document::inputStatus() const
     for (const Note* n : notes) {
         status.tie = status.tie && n->tieFor() != nullptr;
     }
+    status.slur = is.noteEntryMode() && is.slur() != nullptr;
     return status;
 }
 
@@ -1097,6 +1617,11 @@ std::vector<int> noqt::Document::selectedPitches() const
     return pitches;
 }
 
+std::vector<std::string> noqt::fontFamilies()
+{
+    return std::vector<std::string>(g_fontFamilies.begin(), g_fontFamilies.end());
+}
+
 std::string noqt::resourcePath(const std::string& relative)
 {
     const std::string root = g_resourceRoot.empty() ? std::string(MU_SOURCE_ROOT) : g_resourceRoot;
@@ -1172,22 +1697,34 @@ bool noqt::Document::canRedo() const
     return m->score->undoStack()->canRedo();
 }
 
+void noqt::Document::Impl::relayoutAfterUndo()
+{
+    // the changed range alone leaves other measures as they were spaced before the undo
+    // (e.g. after undoing a lyric's font size)
+    score->setLayoutAll();
+    score->update();
+}
+
 bool noqt::Document::undo()
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     if (!canUndo()) {
         return false;
     }
     m->score->undoRedo(/*undo*/ true, nullptr);
+    m->relayoutAfterUndo();
     m->repaint();
     return true;
 }
 
 bool noqt::Document::redo()
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     if (!canRedo()) {
         return false;
     }
     m->score->undoRedo(/*undo*/ false, nullptr);
+    m->relayoutAfterUndo();
     m->repaint();
     return true;
 }
@@ -1438,6 +1975,7 @@ std::unique_ptr<noqt::Document> noqt::Document::create(const NewScoreOptions& op
 
 bool noqt::Document::addMeasures(int count, bool beforeSelection)
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     // as NotationInteraction::addBoxes
     MasterScore* score = m->score;
     if (count < 1) {
@@ -1489,6 +2027,7 @@ bool noqt::Document::addMeasures(int count, bool beforeSelection)
 
 bool noqt::Document::deleteSelectedMeasures()
 {
+    m->endEditText(); // as MuseScore, anything else ends text editing
     // as NotationInteraction::removeSelectedMeasures
     MasterScore* score = m->score;
     MeasureBase* first = nullptr;

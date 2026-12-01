@@ -46,8 +46,8 @@ public:
 
     SizeF defaultPageSize() const override { return SizeF(210.0 / 25.4, 297.0 / 25.4); } // A4, inches
 
-    bool canLayoutIcons() const override { return false; }
-    String iconsFontFamily() const override { return String(); }
+    bool canLayoutIcons() const override { return true; }
+    String iconsFontFamily() const override { return u"MusescoreIcon"; }
 
     Color defaultColor() const override { return Color::BLACK; }
     Color scoreInversionColor() const override { return Color(220, 220, 220); }
@@ -60,11 +60,25 @@ public:
     Color thumbnailBackgroundColor() const override { return Color::WHITE; }
     Color noteBackgroundColor() const override { return Color::WHITE; }
     Color fontPrimaryColor() const override { return Color::BLACK; }
-    Color voiceColor(voice_idx_t) const override { return Color("#0065BF"); }
+    // MuseScore's default voice colours (EngravingConfiguration::init), the last for "all voices"
+    static Color voiceColour(voice_idx_t voice)
+    {
+        static const char* COLOURS[] = { "#0065BF", "#007F00", "#C53F00", "#C31989", "#6038FC" };
+        return Color(COLOURS[voice < 5 ? voice : 0]);
+    }
+
+    Color voiceColor(voice_idx_t voice) const override { return voiceColour(voice); }
 
     double guiScaling() const override { return 1.0; }
 
-    Color selectionColor(voice_idx_t, bool, bool) const override { return Color("#0065BF"); }
+    Color selectionColor(voice_idx_t voice, bool itemVisible, bool) const override
+    {
+        Color colour = voiceColour(voice);
+        if (!itemVisible) {
+            colour.applyTint(.6f); // as EngravingConfiguration::selectionColor
+        }
+        return colour;
+    }
     void setSelectionColor(voice_idx_t, Color) override {}
     muse::async::Channel<voice_idx_t, Color> selectionColorChanged() const override { return {}; }
 

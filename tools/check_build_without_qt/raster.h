@@ -44,12 +44,12 @@ public:
     PageRasterizer(const PageRasterizer&) = delete;
     PageRasterizer& operator=(const PageRasterizer&) = delete;
 
-    //! Renders onto a white background.
+    //! Renders onto a white background (or, with clear false, over what the buffer holds).
     //! rgb: width x height pixels, 3 bytes each, `stride` bytes per row.
     //! scale: pixels per logical (page) unit; (originX, originY): the page
     //! position, in logical units, that maps to pixel (0, 0).
     void render(const muse::draw::DrawData& data, double scale, double originX, double originY,
-                uint8_t* rgb, int width, int height, int stride, RenderStats& stats);
+                uint8_t* rgb, int width, int height, int stride, RenderStats& stats, bool clear = true);
 
 private:
     struct Target;

@@ -1,0 +1,88 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-only
+ * MuseScore-CLA-applies
+ *
+ * MuseScore
+ * Music Composition & Notation
+ *
+ * Copyright (C) 2026 MuseScore Limited and others
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 3 as
+ * published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+//! The engine side of noqt::Document, shared by the files implementing it
+//! (noqtengine.cpp, textediting.cpp). Not for the UI, which only sees noqtengine.h.
+
+#include <map>
+#include <memory>
+#include <set>
+#include <vector>
+
+#include "draw/types/drawdata.h"
+#include "engraving/dom/lyrics.h"
+#include "engraving/dom/masterscore.h"
+#include "engraving/dom/textbase.h"
+#include "engraving/editing/editdata.h"
+
+#include "noqtengine.h"
+#include "raster.h"
+
+struct noqt::Document::Impl {
+    mu::engraving::MasterScore* score = nullptr;
+    std::vector<std::shared_ptr<muse::draw::DrawData> > pages; // recorded drawing, one per page
+    mutable std::unique_ptr<PageRasterizer> rasterizer;
+    size_t savedUndoIndex = 0; // undo stack position when opened or last saved
+    size_t revision = 0;       // counts repaint()s
+    std::string message;       // why the last command failed, for the user
+
+    //! The text being edited (lyrics), as NotationInteraction's m_editData
+    mu::engraving::EditData editData;
+    bool autoVerseNumbers = true;
+    muse::String verseNumber;  // put in the edited lyric when its edit started, if any ("2. ")
+
+    ~Impl() { delete score; }
+
+    //! Paints each page as on screen into recorded draw commands, replayed by renders.
+    //! The selection isn't drawn: the UI shows it over the page.
+    void repaint();
+
+    //! The text being edited, if any
+    mu::engraving::TextBase* editedText() const;
+    //! The number a new lyric starts with: on the song's first note, if there are several verses
+    muse::String newVerseNumber(const mu::engraving::Lyrics* lyrics) const;
+    //! Starts editing a text (selected, cursor at the end), ending any other edit
+    void startEditText(mu::engraving::TextBase* text);
+    //! Ends editing (an empty text is removed, as in MuseScore)
+    void endEditText();
+
+    void relayoutAfterUndo();
+
+    //! styles.cpp: lays out and paints again; ends the command if it is this change's own
+    void styleChanged(bool endCommand);
+
+    // scoreediting.cpp: the commands from SystemBreak to FillTitleFrame
+    static bool isEditingCommand(Command command);
+    bool canExecuteEditing(Command command) const;
+    bool executeEditing(Command command);
+    //! The measure (and staff) whose staff lines are at a page position
+    mu::engraving::EngravingItem* measureAt(size_t page, double x, double y, mu::engraving::staff_idx_t& staff) const;
+
+    //! Draws one page: as on screen (with the formatting marks), or as printed
+    std::shared_ptr<muse::draw::DrawData> paintPage(size_t page, bool printing) const;
+};
+
+namespace noqt::detail {
+const mu::engraving::Page* pageOf(const mu::engraving::EngravingItem* e);
+size_t pageIndex(const mu::engraving::MasterScore* score, const mu::engraving::Page* page);
+}

@@ -90,6 +90,11 @@ execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY ${MU_ROO
 add_library(noqt_engine STATIC
     noqtengine.cpp
     noqtengine.h
+    documentimpl.h
+    textediting.cpp
+    scoreediting.cpp
+    properties.cpp
+    styles.cpp
     renderstats.h
     stdfilesystem.cpp
     stdfilesystem.h
@@ -154,6 +159,11 @@ endif()
 add_executable(score_layout_noqt layoutmain.cpp ${WIN2K_COMPAT_SOURCES})
 target_link_libraries(score_layout_noqt noqt_engine)
 
+# noqt_edit_test: runs editing commands on a score and prints the notes (a check of
+# the engine's editing without a UI)
+add_executable(noqt_edit_test edittest.cpp ${WIN2K_COMPAT_SOURCES})
+target_link_libraries(noqt_edit_test noqt_engine)
+
 # --- composer: score editor on wxWidgets 2.8+ (no Qt) ---
 #
 # Configure with -DWX_CONFIG=/path/to/wx-config of a static Unicode wx build.
@@ -162,7 +172,7 @@ target_link_libraries(score_layout_noqt noqt_engine)
 set(WX_CONFIG "" CACHE FILEPATH "wx-config of a wxWidgets 2.8+ build; enables composer")
 if (WX_CONFIG)
     execute_process(COMMAND ${WX_CONFIG} --cxxflags OUTPUT_VARIABLE WX_CXXFLAGS OUTPUT_STRIP_TRAILING_WHITESPACE)
-    execute_process(COMMAND ${WX_CONFIG} --libs core,base OUTPUT_VARIABLE WX_LIBS OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND ${WX_CONFIG} --libs aui,adv,core,base OUTPUT_VARIABLE WX_LIBS OUTPUT_STRIP_TRAILING_WHITESPACE)
     execute_process(COMMAND ${WX_CONFIG} --version OUTPUT_VARIABLE WX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
     separate_arguments(WX_CXXFLAGS UNIX_COMMAND "${WX_CXXFLAGS}")
     separate_arguments(WX_LIBS UNIX_COMMAND "${WX_LIBS}")
@@ -170,6 +180,9 @@ if (WX_CONFIG)
     message(STATUS "composer: wxWidgets ${WX_VERSION}")
 
     add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h
+        composer/propertiespanel.cpp composer/propertiespanel.h
+        composer/styledialog.cpp composer/styledialog.h composer/scorepropertiesdialog.cpp composer/scorepropertiesdialog.h
+        composer/splitmeasuresdialog.cpp composer/splitmeasuresdialog.h
         composer/audio.cpp composer/audio.h ${WIN2K_COMPAT_SOURCES})
     target_compile_options(composer PRIVATE ${WX_CXXFLAGS} -Wno-deprecated-copy -Wno-deprecated-declarations)
     if (MINGW)
