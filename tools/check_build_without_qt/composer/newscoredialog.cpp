@@ -128,11 +128,13 @@ NewScoreDialog::NewScoreDialog(wxWindow* parent, const wxString& templatePath, c
     m_measures = new wxSpinCtrl(this, wxID_ANY, wxT("16"), wxDefaultPosition, wxSize(80, -1), wxSP_ARROW_KEYS, 1, 999, 16);
     grid->Add(m_measures, 0);
 
-    top->Add(grid, 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
-
+    label(wxT("&Paper:"));
     const wxString papers[] = { wxT("As in the template"), wxT("Letter (8.5 x 11 in)"), wxT("A4 (210 x 297 mm)") };
-    m_paper = new wxRadioBox(this, wxID_ANY, wxT("Paper"), wxDefaultPosition, wxDefaultSize, 3, papers, 1, wxRA_SPECIFY_ROWS);
-    top->Add(m_paper, 0, wxEXPAND | wxALL, 10);
+    m_paper = new wxChoice(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, 3, papers);
+    m_paper->SetSelection(0);
+    grid->Add(m_paper, 0);
+
+    top->Add(grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     wxBoxSizer* buttons = new wxBoxSizer(wxHORIZONTAL);
     buttons->AddStretchSpacer();

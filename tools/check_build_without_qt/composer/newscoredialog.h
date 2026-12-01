@@ -51,7 +51,7 @@ private:
     wxSpinCtrl* m_timeNumerator = nullptr;
     wxChoice* m_timeDenominator = nullptr;
     wxSpinCtrl* m_measures = nullptr;
-    wxRadioBox* m_paper = nullptr;
+    wxChoice* m_paper = nullptr;
 
     DECLARE_EVENT_TABLE()
 };

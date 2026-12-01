@@ -46,7 +46,7 @@ public:
 private:
     void OnUpdate(wxUpdateUIEvent&);
 
-    wxRadioBox* m_format = NULL;
+    wxChoice* m_format = NULL;
     wxRadioButton* m_all = NULL;
     wxRadioButton* m_some = NULL;
     wxSpinCtrl* m_first = NULL;

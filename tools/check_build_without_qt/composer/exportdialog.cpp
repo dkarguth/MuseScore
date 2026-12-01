@@ -32,9 +32,14 @@ END_EVENT_TABLE()
 ExportDialog::ExportDialog(wxWindow* parent, const ExportSettings& s, int pageCount)
     : wxDialog(parent, wxID_ANY, wxString(wxT("Export")))
 {
-    const wxString formats[] = { wxT("&PDF document"), wxT("P&NG pictures"), wxT("&SVG pictures") };
-    m_format = new wxRadioBox(this, wxID_ANY, wxT("Format"), wxDefaultPosition, wxDefaultSize, 3, formats, 3, wxRA_SPECIFY_COLS);
+    wxBoxSizer* format = new wxBoxSizer(wxHORIZONTAL);
+    format->Add(new wxStaticText(this, wxID_ANY, wxT("&Format:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    m_format = new wxChoice(this, wxID_ANY);
+    m_format->Append(wxT("PDF document"));
+    m_format->Append(wxT("PNG pictures"));
+    m_format->Append(wxT("SVG pictures"));
     m_format->SetSelection(s.format);
+    format->Add(m_format, 0, wxALIGN_CENTER_VERTICAL);
 
     wxStaticBoxSizer* pages = new wxStaticBoxSizer(wxHORIZONTAL, this, wxString::Format(wxT("Pages (the score has %d)"), pageCount));
     m_all = new wxRadioButton(this, wxID_ANY, wxT("&All"), wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
@@ -76,7 +81,7 @@ ExportDialog::ExportDialog(wxWindow* parent, const ExportSettings& s, int pageCo
     pictures->Add(trim, 0, wxALL, 6);
 
     wxBoxSizer* main = new wxBoxSizer(wxVERTICAL);
-    main->Add(m_format, 0, wxEXPAND | wxALL, 10);
+    main->Add(format, 0, wxEXPAND | wxALL, 10);
     main->Add(pages, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
     main->Add(pictures, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
     main->Add(CreateButtonSizer(wxOK | wxCANCEL), 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 10);
