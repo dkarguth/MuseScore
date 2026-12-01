@@ -88,6 +88,13 @@ FontDataKey FontsDatabase::actualFont(const FontDataKey& requireKey, Font::Type 
     }
 
     FontDataKey def = defaultFont(type);
+
+    // the default family's bold or italic, if it has one
+    const FontDataKey styled(def.family(), requireKey.bold(), requireKey.italic());
+    if (fontInfo(styled).valid()) {
+        def = styled;
+    }
+
     LOGW() << "not found required font: " << requireKey.family().id() << ", will be using default: " << def.family().id();
     return def;
 }
