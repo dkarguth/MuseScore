@@ -3340,7 +3340,9 @@ void ChordLayout::fillShape(const ChordRest* item, Chord::LayoutData* ldata, con
 Shape ChordLayout::chordRestShape(const ChordRest* item)
 {
     Shape shape;
-    {
+    // With word reflow the words are placed after the notes and must not affect their spacing
+    // (see also HorizontalSpacing::computeMinWidthForLyrics)
+    if (!item->style().styleB(Sid::lyricsJustifyWords)) {
         for (Lyrics* l : item->lyrics()) {
             if (!l || !l->addToSkyline() || l->xmlText().empty()) {
                 continue;

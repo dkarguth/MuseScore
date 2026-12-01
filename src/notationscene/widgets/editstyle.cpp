@@ -445,6 +445,7 @@ EditStyle::EditStyle(QWidget* parent)
         { StyleId::barNoteDistance,         false, barNoteDistance,         resetBarNoteDistance },
         { StyleId::barAccidentalDistance,   false, barAccidentalDistance,   resetBarAccidentalDistance },
         { StyleId::noteBarDistance,         false, noteBarDistance,         resetNoteBarDistance },
+        { StyleId::barlineMargin,           false, barlineMargin,           resetBarlineMargin },
         { StyleId::clefLeftMargin,          false, clefLeftMargin,          resetClefLeftMargin },
         { StyleId::keysigLeftMargin,        false, keysigLeftMargin,        resetKeysigLeftMargin },
         { StyleId::timesigLeftMargin,       false, timesigLeftMargin,       resetTimesigLeftMargin },

@@ -20,6 +20,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include <cfloat>
+#include <map>
+#include <tuple>
 
 #include "horizontalspacing.h"
 #include "parenthesislayout.h"
@@ -173,7 +175,13 @@ void HorizontalSpacing::squeezeSystemToFit(System* system, double& curSysWidth, 
                     continue;
                 }
                 double curSegmentWidth = segment.width();
-                segment.setWidth(curSegmentWidth * widthReduction);
+                double newWidth = curSegmentWidth * widthReduction;
+                const Segment* nextSeg = segment.nextActive();
+                if (nextSeg && nextSeg->isType(SegmentType::BarLineType) && m->style().styleMM(Sid::barlineMargin) > 0.0) {
+                    // keep the margin between the last note and the barline
+                    newWidth = std::max(newWidth, std::min(curSegmentWidth, minHorizontalDistance(&segment, nextSeg, 0.0)));
+                }
+                segment.setWidth(newWidth);
             }
             m->respaceSegments();
             curSysWidth += m->width() - prevWidth;
@@ -251,9 +259,7 @@ void HorizontalSpacing::spaceMeasureGroup(const std::vector<Measure*>& measureGr
 
     setPositionsAndWidths(segmentPositions);
 
-    if (!ctx.overrideMinMeasureWidth) {
-        enforceMinimumMeasureWidths(measureGroup);
-    }
+    enforceMinimumMeasureWidths(measureGroup, ctx);
 
     Measure* lastMeas = measureGroup.back();
     ctx.xCur = lastMeas->x() + lastMeas->width();
@@ -380,7 +386,9 @@ void HorizontalSpacing::spaceAgainstPreviousSegments(Segment* segment, std::vect
             x = xPrevSeg + prevSeg->minRight();
         } else {
             double minHorDist = minHorizontalDistance(prevSeg, segment, ctx.squeezeFactor);
-            minHorDist = std::max(minHorDist, spaceLyricsAgainstBarlines(prevSeg, segment, ctx));
+            if (!segment->style().styleB(Sid::lyricsJustifyWords)) {
+                minHorDist = std::max(minHorDist, spaceLyricsAgainstBarlines(prevSeg, segment, ctx));
+            }
             double xNonCollision = xPrevSeg + minHorDist;
             x = std::max(x, xNonCollision);
         }
@@ -1045,14 +1053,22 @@ double HorizontalSpacing::computeMinMeasureWidth(Measure* m)
     return minWidth;
 }
 
-void HorizontalSpacing::enforceMinimumMeasureWidths(const std::vector<Measure*> measureGroup)
+void HorizontalSpacing::enforceMinimumMeasureWidths(const std::vector<Measure*> measureGroup, const HorizontalSpacingContext& ctx)
 {
+    const bool reflowLyrics = ctx.system->style().styleB(Sid::lyricsJustifyWords);
+    if (ctx.overrideMinMeasureWidth && !reflowLyrics) {
+        return;
+    }
+
     for (size_t i = 0; i < measureGroup.size(); ++i) {
         Measure* measure = measureGroup[i];
         if (measure->isMMRest()) {
             continue; // minimum mmRest width is already enforced during spacing
         }
-        double minWidth = computeMinMeasureWidth(measure);
+        double minWidth = ctx.overrideMinMeasureWidth ? 0.0 : computeMinMeasureWidth(measure);
+        if (reflowLyrics) {
+            minWidth = std::max(minWidth, computeMinWidthForLyrics(measure, ctx));
+        }
         double diff = minWidth - measure->width();
         if (diff > 0) {
             stretchMeasureToTargetWidth(measure, minWidth);
@@ -1061,6 +1077,127 @@ void HorizontalSpacing::enforceMinimumMeasureWidths(const std::vector<Measure*> 
             }
         }
     }
+}
+
+//---------------------------------------------------------
+//   computeMinWidthForLyrics
+//    With word reflow (Sid::lyricsJustifyWords) lyrics don't affect the spacing of the notes
+//    within a measure, but the measure as a whole must be wide enough for the words. They may
+//    borrow a limited amount of spare room from the measures before it on the system, and from
+//    the space left of the first note of the system.
+//---------------------------------------------------------
+
+double HorizontalSpacing::computeMinWidthForLyrics(Measure* m, const HorizontalSpacingContext& ctx)
+{
+    static constexpr double MAX_BORROW = 4.0; // in units of the word shift tolerance
+
+    using LineKey = std::tuple<staff_idx_t, int, bool>;
+    struct Line {
+        const Lyrics* last = nullptr;
+        double firstLeft = 0.0;
+        double width = 0.0;
+    };
+
+    auto collectLines = [&ctx](const Measure* measure) {
+        std::map<LineKey, Line> lines;
+        for (const Segment& segment : measure->segments()) {
+            if (!segment.isChordRestType() || ignoreSegmentForSpacing(&segment)) {
+                continue;
+            }
+            for (const EngravingItem* item : segment.elist()) {
+                if (!item || !item->isChordRest() || !item->staff()->show()
+                    || !ctx.system->staff(item->staffIdx())->show()) {
+                    continue;
+                }
+                for (const Lyrics* lyrics : toChordRest(item)->lyrics()) {
+                    if (!lyrics->addToSkyline() || lyrics->xmlText().empty()) {
+                        continue;
+                    }
+                    Line& line = lines[{ item->staffIdx(), lyrics->verse(), lyrics->placeAbove() }];
+                    const RectF bbox = lyrics->ldata()->bbox().translated(lyrics->pos());
+                    if (line.last) {
+                        line.width += minReflowLyricsGap(line.last, lyrics) * ctx.squeezeFactor;
+                    } else {
+                        line.firstLeft = bbox.left();
+                    }
+                    line.width += bbox.width();
+                    line.last = lyrics;
+                }
+            }
+        }
+        for (auto& [key, line] : lines) {
+            // the gap to the first lyric of the next measure
+            line.width += minReflowLyricsGap(line.last, nullptr) * ctx.squeezeFactor;
+        }
+        return lines;
+    };
+
+    const double tolerance = m->style().styleMM(Sid::lyricsJustifyMaxShift);
+    const double maxBorrow = MAX_BORROW * tolerance;
+    double defaultSpare = 0.0;          // lines without lyrics so far
+    std::map<LineKey, double> spare;    // room left over by the measures so far
+    bool startOfLine = true;
+
+    for (const MeasureBase* mb : ctx.system->measures()) {
+        if (!mb->isMeasure()) {
+            defaultSpare = 0.0;
+            spare.clear();
+            startOfLine = true;
+            continue;
+        }
+
+        const Measure* measure = toMeasure(mb);
+        const Segment* firstCRSegment = measure->findFirstR(SegmentType::ChordRest, Fraction(0, 1));
+        const double xStart = startOfLine && firstCRSegment ? firstCRSegment->x() : 0.0;
+        const std::map<LineKey, Line> lines = collectLines(measure);
+
+        double required = 0.0;
+        for (const auto& [key, line] : lines) {
+            double& lineSpare = spare.try_emplace(key, defaultSpare).first->second;
+            if (startOfLine) {
+                // words may start left of the note, see LyricsLayout::justifyWords
+                const double room = xStart - measure->style().styleMM(Sid::clefLeftMargin);
+                lineSpare = std::clamp(tolerance - line.firstLeft, 0.0, std::max(room, 0.0));
+            }
+            required = std::max(required, xStart + line.width - lineSpare);
+        }
+
+        if (measure == m) {
+            if (lines.empty()) {
+                return 0.0;
+            }
+            const double maxSysWidth = ctx.system->width() - ctx.system->leftMargin();
+            return maxSysWidth > 0.0 ? std::min(required, maxSysWidth) : required;
+        }
+
+        const double room = measure->width() - xStart;
+        for (auto& [key, lineSpare] : spare) {
+            auto it = lines.find(key);
+            lineSpare = std::clamp(lineSpare + room - (it != lines.end() ? it->second.width : 0.0), 0.0, maxBorrow);
+        }
+        defaultSpare = std::clamp(defaultSpare + room, 0.0, maxBorrow);
+        startOfLine = false;
+    }
+
+    return 0.0;
+}
+
+//---------------------------------------------------------
+//   minReflowLyricsGap
+//    lyrics2 is null for a lyric in the next measure: assume a new word, unless lyrics1 is
+//    followed by a hyphen
+//---------------------------------------------------------
+
+double HorizontalSpacing::minReflowLyricsGap(const Lyrics* lyrics1, const Lyrics* lyrics2)
+{
+    const bool wordContinues = (lyrics1->syllabic() == LyricsSyllabic::BEGIN || lyrics1->syllabic() == LyricsSyllabic::MIDDLE)
+                               && (!lyrics2 || lyrics2->syllabic() == LyricsSyllabic::MIDDLE
+                                   || lyrics2->syllabic() == LyricsSyllabic::END);
+
+    // room for a dash or a melisma line
+    const double padding = computePadding(lyrics1, lyrics2 ? lyrics2 : lyrics1);
+
+    return wordContinues ? padding : std::max(padding, lyrics1->style().styleMM(Sid::lyricsJustifyMinWordGap).val());
 }
 
 void HorizontalSpacing::stretchMeasureToTargetWidth(Measure* m, double targetWidth)
@@ -1241,7 +1378,7 @@ double HorizontalSpacing::minHorizontalDistance(const Shape& f, const Shape& s, 
             if (item1 && item2) {
                 padding = computePadding(item1, item2);
                 padding *= squeezeFactor;
-                padding = std::max(padding, absoluteMinPadding);
+                padding = std::max({ padding, absoluteMinPadding, barlineMargin(item1, item2) });
                 kerningType = computeKerning(item1, item2);
             }
 
@@ -1462,6 +1599,31 @@ double HorizontalSpacing::computePadding(const EngravingItem* item1, const Engra
     }
 
     return padding;
+}
+
+//---------------------------------------------------------
+//   barlineMargin
+//    Minimum space between barlines and notes, kept even if the system is squeezed
+//---------------------------------------------------------
+
+double HorizontalSpacing::barlineMargin(const EngravingItem* item1, const EngravingItem* item2)
+{
+    if (item1->isBarLine() == item2->isBarLine()) {
+        return 0.0;
+    }
+
+    const EngravingItem* item = item1->isBarLine() ? item2 : item1;
+    switch (item->type()) {
+    case ElementType::NOTE:
+    case ElementType::NOTEDOT:
+    case ElementType::REST:
+    case ElementType::ACCIDENTAL:
+    case ElementType::STEM:
+    case ElementType::HOOK:
+        return item->style().styleMM(Sid::barlineMargin);
+    default:
+        return 0.0;
+    }
 }
 
 bool HorizontalSpacing::isSpecialNotePaddingType(ElementType type)

@@ -71,7 +71,7 @@ private:
 
     static void computeVerticalPositions(staff_idx_t staffIdx, System* system, LayoutContext& ctx);
     static void addBrace(Lyrics* owner, double x, double top, double bottom, bool closing, int number, double numberGap);
-    static void justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift, double rightLimit);
+    static double justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstLeft, double rightLimit);
     static void collectLyricsVerses(staff_idx_t staffIdx, System* system, LyricsVersesMap& lyricsVersesAbove,
                                     LyricsVersesMap& lyricsVersesBelow);
 

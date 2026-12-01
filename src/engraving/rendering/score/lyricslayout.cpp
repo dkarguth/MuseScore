@@ -44,6 +44,7 @@
 #include "tlayout.h"
 #include "textlayout.h"
 #include "autoplace.h"
+#include "horizontalspacing.h"
 
 using namespace mu;
 using namespace mu::engraving;
@@ -515,15 +516,19 @@ void LyricsLayout::createOrRemoveLyricsLine(Lyrics* item, LayoutContext& ctx)
 //---------------------------------------------------------
 //   justifyWords
 //    Optional (Sid::lyricsJustifyWords): reflows the lyric words of each verse on a system
-//    for readability. Notes are never moved; whole words are shifted horizontally.
+//    for readability. Notes are never moved, and were spaced without regard to the lyrics (only
+//    the width of a measure as a whole takes them into account, see HorizontalSpacing);
+//    whole words are shifted horizontally. Syllables of a word that would overlap are pushed
+//    apart first.
 //    For each verse line the shifts minimise
 //      sum (shift / tolerance)^2                           words stay near their notes
 //      + sum over gaps wider than the max word gap ...    wide gaps between words on
 //                                                          consecutive notes are pulled in
 //    subject to every gap between words being at least the min word gap (crammed words are
 //    pushed apart, borrowing space from roomier parts of the line), and the line staying
-//    inside the system. Words with a melisma line stay where they are. The first lyric of
-//    each verse on a system is left-aligned with the other verses.
+//    inside the system. Words with a melisma line stay where they are if possible. The first lyric of
+//    each verse on a system is left-aligned with the other verses. If the words at the start of
+//    the system are too crowded, the verses start further left, below the clef and key signature.
 //---------------------------------------------------------
 
 void LyricsLayout::justifyWords(System* system, LayoutContext& ctx)
@@ -596,20 +601,95 @@ void LyricsLayout::justifyWords(System* system, LayoutContext& ctx)
         rightLimit = last->pageX() + last->width();
     }
 
+    // not further left than the clefs
+    const double leftLimit = system->pageX() + system->leftMargin() + ctx.conf().styleMM(Sid::clefLeftMargin);
+    const Measure* firstMeasure = system->firstMeasure();
+    const Segment* firstSegment = firstMeasure ? firstMeasure->first(SegmentType::ChordRest) : nullptr;
+
+    std::map<LineKey, double> extraLeft;
     for (auto& [key, lyrics] : verses) {
-        double firstShift = 0.0;
-        const auto& [tick, left] = firstOnLine.at({ key.staff, key.above });
-        if (lyrics.front()->tick() == tick) {
-            firstShift = left - leftEdge(lyrics.front());
+        double firstLeft = leftEdge(lyrics.front());
+        const LineKey lineKey { key.staff, key.above };
+        const auto& [tick, left] = firstOnLine.at(lineKey);
+        if (lyrics.front()->tick() != tick) {
+            justifyWords(lyrics, ctx, firstLeft, rightLimit);
+            continue;
         }
-        justifyWords(lyrics, ctx, firstShift, rightLimit);
+        firstLeft = std::max(left, leftLimit);
+        const double needed = justifyWords(lyrics, ctx, firstLeft, rightLimit);
+        if (lyrics.front()->segment() == firstSegment) {
+            double& extra = extraLeft[lineKey];
+            extra = std::max(extra, std::min(needed, firstLeft - leftLimit));
+        }
+    }
+
+    // Words at the start of the system are too crowded: start all verses of the line further left
+    for (auto& [key, lyrics] : verses) {
+        const LineKey lineKey { key.staff, key.above };
+        const auto& [tick, left] = firstOnLine.at(lineKey);
+        auto it = extraLeft.find(lineKey);
+        if (it != extraLeft.end() && it->second > 0.0 && lyrics.front()->tick() == tick) {
+            justifyWords(lyrics, ctx, std::max(left, leftLimit) - it->second, rightLimit);
+        }
     }
 }
 
-void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstShift, double rightLimit)
+//---------------------------------------------------------
+//   separateSyllables
+//    Returns the smallest shifts (least squares) that leave room between the syllables of a
+//    word. The notes aren't spaced for the lyrics, so wide syllables on short notes may overlap.
+//---------------------------------------------------------
+
+static std::vector<double> separateSyllables(const std::vector<Lyrics*>& syllables)
+{
+    // Subtracting the width before each syllable turns this into an isotonic regression, solved by
+    // merging adjacent blocks that are out of order
+    struct Block {
+        double sum = 0.0;
+        size_t count = 0;
+        double mean() const { return sum / double(count); }
+    };
+    std::vector<Block> blocks;
+    std::vector<double> lefts;
+    std::vector<double> before;
+    double width = 0.0;
+
+    for (size_t i = 0; i < syllables.size(); ++i) {
+        const Lyrics* l = syllables[i];
+        const RectF bbox = l->ldata()->bbox();
+        if (i > 0) {
+            width += HorizontalSpacing::minReflowLyricsGap(syllables[i - 1], l);
+        }
+        lefts.push_back(l->pageX() - l->justifyShift() + bbox.left());
+        before.push_back(width);
+        width += bbox.width();
+
+        blocks.push_back({ lefts.back() - before.back(), 1 });
+        while (blocks.size() > 1 && blocks[blocks.size() - 2].mean() > blocks.back().mean()) {
+            const Block last = blocks.back();
+            blocks.pop_back();
+            blocks.back().sum += last.sum;
+            blocks.back().count += last.count;
+        }
+    }
+
+    std::vector<double> offsets;
+    for (const Block& block : blocks) {
+        for (size_t i = 0; i < block.count; ++i) {
+            const size_t idx = offsets.size();
+            offsets.push_back(block.mean() + before[idx] - lefts[idx]);
+        }
+    }
+    return offsets;
+}
+
+// Returns how much further left the line should start so that the words at its start don't have
+// to be moved right by more than the tolerance (0 if it needn't)
+double LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContext& ctx, double firstLeft, double rightLimit)
 {
     struct Word {
         std::vector<Lyrics*> syllables;
+        std::vector<double> offsets;    // shift of each syllable within the word
         double left = 0.0;
         double right = 0.0;
         double shift = 0.0;
@@ -619,14 +699,13 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
     };
 
     if (lyrics.empty()) {
-        return;
+        return 0.0;
     }
 
     // work in spatium units so the weights below are independent of the score size
     const double sp = ctx.conf().spatium();
     const double tolerance = std::max(double(ctx.conf().styleMM(Sid::lyricsJustifyMaxShift)) / sp, 0.05);
-    const double minGap = double(ctx.conf().styleMM(Sid::lyricsJustifyMinWordGap)) / sp;
-    const double maxGap = std::max(double(ctx.conf().styleMM(Sid::lyricsJustifyMaxWordGap)) / sp, minGap);
+    const double maxWordGap = double(ctx.conf().styleMM(Sid::lyricsJustifyMaxWordGap)) / sp;
 
     // build words in time order
     std::vector<Word> words;
@@ -647,9 +726,11 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
         w.right = -DBL_MAX;
         w.startTick = w.syllables.front()->chordRest()->tick();
         w.endTick = w.startTick;
-        for (Lyrics* l : w.syllables) {
+        w.offsets = separateSyllables(w.syllables);
+        for (size_t i = 0; i < w.syllables.size(); ++i) {
+            Lyrics* l = w.syllables[i];
             const RectF bbox = l->ldata()->bbox();
-            const double x = l->pageX() - l->justifyShift();   // position without an earlier justification
+            const double x = l->pageX() - l->justifyShift() + w.offsets[i];   // position without an earlier justification
             w.left = std::min(w.left, (x + bbox.left()) / sp);
             w.right = std::max(w.right, (x + bbox.right()) / sp);
             w.endTick = std::max(w.endTick, l->chordRest()->endTick());
@@ -665,18 +746,27 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
     std::vector<double> shift(n, 0.0);
     std::vector<double> target(n, 0.0);
     std::vector<double> weight(n, 1.0 / (tolerance * tolerance));
-    constexpr double FIXED_WEIGHT = 1e8;
+    constexpr double FIXED_WEIGHT = 1e8;    // first word of the line
+    constexpr double MELISMA_WEIGHT = 1e3;  // only moved if there is no other way to keep words apart
     constexpr double HARD_WEIGHT = 1e5;     // min gap / right edge (penalty form of a hard constraint)
     constexpr double WIDE_WEIGHT = 1.0;     // pull on gaps wider than the max word gap
 
     // the first word on the line is aligned with the other verses and stays there
-    words.front().fixed = true;
-    target.front() = firstShift / sp;
-    for (size_t i = 0; i < n; ++i) {
+    target.front() = firstLeft / sp - words.front().left;
+    shift.front() = target.front();
+    for (size_t i = 1; i < n; ++i) {
         if (words[i].fixed) {
-            weight[i] = FIXED_WEIGHT;
-            shift[i] = target[i];
+            weight[i] = std::max(weight[i], MELISMA_WEIGHT);
         }
+    }
+    weight.front() = FIXED_WEIGHT;
+
+    // room needed after each word
+    std::vector<double> minGap(n, 0.0);
+    std::vector<double> maxGap(n, 0.0);
+    for (size_t k = 0; k + 1 < n; ++k) {
+        minGap[k] = HorizontalSpacing::minReflowLyricsGap(words[k].syllables.back(), words[k + 1].syllables.front()) / sp;
+        maxGap[k] = std::max(maxWordGap, minGap[k]);
     }
 
     // wide gaps are only pulled in between words on directly consecutive notes, not across rests
@@ -694,9 +784,9 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
         std::vector<int> newState(n + 1, 0);
         for (size_t k = 0; k + 1 < n; ++k) {
             const double gap = words[k + 1].left + shift[k + 1] - words[k].right - shift[k];
-            if (gap < minGap - 1e-6) {
+            if (gap < minGap[k] - 1e-6) {
                 newState[k] = 1;
-            } else if (connected[k] && gap > maxGap + 1e-6) {
+            } else if (connected[k] && gap > maxGap[k] + 1e-6) {
                 newState[k] = 2;
             }
         }
@@ -718,7 +808,7 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
                 continue;
             }
             const double c = state[k] == 1 ? HARD_WEIGHT : WIDE_WEIGHT;
-            const double e = (state[k] == 1 ? minGap : maxGap) - (words[k + 1].left - words[k].right);
+            const double e = (state[k] == 1 ? minGap[k] : maxGap[k]) - (words[k + 1].left - words[k].right);
             // c * (shift[k+1] - shift[k] - e)^2
             diag[k] += c;
             diag[k + 1] += c;
@@ -746,13 +836,27 @@ void LyricsLayout::justifyWords(const std::vector<Lyrics*>& lyrics, LayoutContex
     }
 
     for (size_t i = 0; i < n; ++i) {
-        const double s = shift[i] * sp;
-        for (Lyrics* l : words[i].syllables) {
+        for (size_t j = 0; j < words[i].syllables.size(); ++j) {
+            Lyrics* l = words[i].syllables[j];
+            const double s = shift[i] * sp + words[i].offsets[j];
             Lyrics::LayoutData* ldata = l->mutldata();
             ldata->setPosX(ldata->pos().x() - l->justifyShift() + s);
             l->setJustifyShift(s);
         }
     }
+
+    // The words pushed along by the first one (no spare room between them)
+    double needed = 0.0;
+    double missing = 0.0;
+    for (size_t k = 0; k + 1 < n; ++k) {
+        const double gap = words[k + 1].left + shift[k + 1] - words[k].right - shift[k];
+        if (gap > minGap[k] + 1e-2) {
+            break;
+        }
+        missing += std::max(minGap[k] - gap, 0.0);
+        needed = std::max({ needed, shift[k + 1] - tolerance, missing });
+    }
+    return needed > 1e-2 ? needed * sp : 0.0;
 }
 
 //---------------------------------------------------------

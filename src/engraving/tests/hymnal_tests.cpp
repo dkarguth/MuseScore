@@ -311,19 +311,19 @@ TEST_F(Engraving_HymnalTests, lyricsJustifyWords)
         return g;
     };
 
-    std::vector<double> chordX;
-    for (Chord* c : chords) {
-        chordX.push_back(c->pageX());
-    }
     const std::vector<double> before = gaps();
 
     score->style().set(Sid::lyricsJustifyWords, true);
     score->doLayout();
     const std::vector<double> after = gaps();
 
-    // notes don't move
-    for (size_t i = 0; i < chords.size(); ++i) {
-        EXPECT_NEAR(chords[i]->pageX(), chordX[i], 0.001);
+    // the long word doesn't affect the spacing of the notes: quarter notes in a measure are evenly spaced
+    for (size_t m = 0; m < 2; ++m) {
+        const double d1 = chords[4 * m + 1]->pageX() - chords[4 * m]->pageX();
+        const double d2 = chords[4 * m + 2]->pageX() - chords[4 * m + 1]->pageX();
+        const double d3 = chords[4 * m + 3]->pageX() - chords[4 * m + 2]->pageX();
+        EXPECT_NEAR(d1, d2, 0.01);
+        EXPECT_NEAR(d2, d3, 0.01);
     }
     // every gap is at least the min word gap, and something moved
     ASSERT_EQ(before.size(), after.size());
@@ -351,6 +351,98 @@ TEST_F(Engraving_HymnalTests, lyricsJustifyWords)
     for (size_t i = 0; i < chords.size(); ++i) {
         EXPECT_NEAR(lyricOf(chords[i])->pageX(), shifts[i], 0.001);
     }
+
+    delete score;
+}
+
+// crowded words at the start of a system start further left, but not left of the clefs
+TEST_F(Engraving_HymnalTests, lyricsJustifyWordsLeftOverhang)
+{
+    MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+    ASSERT_TRUE(score);
+    startNoteInput(score, DurationType::V_QUARTER);
+
+    score->startCmd(TranslatableString::untranslatable("Enter notes"));
+    const std::vector<String> texts = { u"strengthened", u"throughout", u"straightened", u"thoughts" };
+    for (size_t i = 0; i < texts.size(); ++i) {
+        score->cmdAddPitch(67, false, false);
+    }
+    std::vector<Lyrics*> lyrics;
+    for (size_t i = 0; i < texts.size(); ++i) {
+        Chord* c = score->firstMeasure()->findChord(Fraction(int(i), 4), 0);
+        ASSERT_TRUE(c);
+        Lyrics* l = Factory::createLyrics(c);
+        l->setTrack(c->track());
+        l->setParent(c);
+        l->setPlainText(texts[i]);
+        score->undoAddElement(l);
+        lyrics.push_back(l);
+    }
+    score->endCmd();
+    score->style().set(Sid::lyricsJustifyWords, true);
+    score->style().set(Sid::spacingDensity, 3.0);
+    score->doLayout();
+
+    auto left = [](const Lyrics* l) { return l->pageX() + l->ldata()->bbox().left(); };
+    const System* system = score->firstMeasure()->system();
+    const double limit = system->pageX() + system->leftMargin() + score->style().styleMM(Sid::clefLeftMargin);
+    EXPECT_GE(left(lyrics[0]), limit - 0.01);
+    EXPECT_LT(lyrics[0]->justifyShift(), -0.01);
+
+    const double minGap = score->style().styleMM(Sid::lyricsJustifyMinWordGap);
+    for (size_t i = 0; i + 1 < lyrics.size(); ++i) {
+        EXPECT_GE(left(lyrics[i + 1]) - (lyrics[i]->pageX() + lyrics[i]->ldata()->bbox().right()), minGap - 0.1);
+    }
+
+    // not needed: the first word stays centered on its note
+    for (Lyrics* l : lyrics) {
+        l->setPlainText(u"a");
+    }
+    score->doLayout();
+    EXPECT_NEAR(lyrics[0]->justifyShift(), 0.0, 0.01);
+
+    delete score;
+}
+
+// the margin to barlines is a minimum: it doesn't affect notes that are further away
+TEST_F(Engraving_HymnalTests, barlineMargin)
+{
+    MasterScore* score = ScoreRW::readScore(EMPTY_SCORE);
+    ASSERT_TRUE(score);
+    startNoteInput(score, DurationType::V_QUARTER);
+    score->startCmd(TranslatableString::untranslatable("Enter notes"));
+    for (int i = 0; i < 8; ++i) {
+        score->cmdAddPitch(67, false, false);
+    }
+    score->endCmd();
+    score->doLayout();
+
+    Measure* m1 = score->firstMeasure();
+    Measure* m2 = m1->nextMeasure();
+    auto before = [&]() {
+        const Chord* c = m1->findChord(Fraction(3, 4), 0);
+        return m1->endBarLine()->pageX() - (c->upNote()->pageX() + c->upNote()->ldata()->bbox().right());
+    };
+    auto after = [&]() {
+        const BarLine* bl = m1->endBarLine();
+        const Note* n = m2->findChord(m2->tick(), 0)->upNote();
+        return n->pageX() + n->ldata()->bbox().left() - (bl->pageX() + bl->ldata()->bbox().right());
+    };
+    const double b0 = before();
+    const double a0 = after();
+
+    // smaller than the spacing anyway: no effect
+    score->style().set(Sid::barlineMargin, Spatium(0.5));
+    score->doLayout();
+    EXPECT_NEAR(before(), b0, 0.001);
+    EXPECT_NEAR(after(), a0, 0.001);
+
+    // larger: enforced on both sides
+    score->style().set(Sid::barlineMargin, Spatium(8.0));
+    score->doLayout();
+    const double margin = score->style().styleMM(Sid::barlineMargin);
+    EXPECT_GE(before(), margin - 0.01);
+    EXPECT_GE(after(), margin - 0.01);
 
     delete score;
 }

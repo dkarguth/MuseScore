@@ -59,6 +59,8 @@ public:
     static double minLeft(const Segment* seg, const Shape& ls);
 
     static double computePadding(const EngravingItem* item1, const EngravingItem* item2);
+    // Minimum space between consecutive lyrics of a verse with word reflow (Sid::lyricsJustifyWords)
+    static double minReflowLyricsGap(const Lyrics* lyrics1, const Lyrics* lyrics2);
     static KerningType computeKerning(const EngravingItem* item1, const EngravingItem* item2);
     static double computeVerticalClearance(const EngravingItem* item1, const EngravingItem* item2, double spatium);
 
@@ -131,7 +133,8 @@ private:
     static CrossBeamSpacing computeCrossBeamSpacing(Segment* thisSeg, Segment* nextSeg);
     static double minStemDistOnNonAdjacentCross(const Segment* thisSeg, const Segment* nextSeg);
 
-    static void enforceMinimumMeasureWidths(const std::vector<Measure*> measureGroup);
+    static void enforceMinimumMeasureWidths(const std::vector<Measure*> measureGroup, const HorizontalSpacingContext& ctx);
+    static double computeMinWidthForLyrics(Measure* m, const HorizontalSpacingContext& ctx);
     static double computeMinMeasureWidth(Measure* m);
     static void stretchMeasureToTargetWidth(Measure* m, double targetWidth);
 
@@ -145,6 +148,8 @@ private:
     static bool isSpecialLyricsPaddingType(ElementType type);
     static void computeLyricsPadding(const Lyrics* lyrics1, const EngravingItem* item2, double& padding);
     static void computeChordBracketPadding(const EngravingItem* item1, const ChordBracket* chordBracket, double& padding);
+
+    static double barlineMargin(const EngravingItem* item1, const EngravingItem* item2);
 
     static bool isSameVoiceKerningLimited(const EngravingItem* item);
     static bool isNeverKernable(const EngravingItem* item);
