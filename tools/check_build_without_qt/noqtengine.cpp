@@ -758,7 +758,11 @@ std::string noqt::Document::selectionDescription() const
     }
     std::string d = e->typeName();
     if (e->isNote()) {
-        d += " " + toNote(e)->tpcUserName(false, true).toStdString();
+        // plain letters: Windows 2000 and XP fonts lack the accidentals
+        String name = toNote(e)->tpcUserName(false, true);
+        name.replace(u"\u266D", u"b").replace(u"\u266F", u"#");
+        name.replace(u"\U0001D12B", u"bb").replace(u"\U0001D12A", u"##").replace(u"\u266E", u"");
+        d += " " + name.toStdString();
     } else if (e->isTextBase()) {
         d += " \"" + toTextBase(e)->plainText().toStdString() + "\"";
     }

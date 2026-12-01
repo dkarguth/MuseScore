@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <set>
 
@@ -44,6 +45,8 @@
 #include "engraving/dom/segment.h"
 #include "engraving/dom/slurtie.h"
 #include "engraving/dom/stem.h"
+#include "engraving/dom/mscore.h"
+#include "engraving/editing/editstaff.h"
 #include "engraving/editing/undo.h"
 #include "engraving/types/typesconv.h"
 #include "global/types/translatablestring.h"
@@ -227,6 +230,18 @@ Items measures(const Items& items)
     return unique(result);
 }
 
+//! Measures that end a repeat
+Items repeatEnds(const Items& items)
+{
+    Items result;
+    for (EngravingItem* e : measures(items)) {
+        if (toMeasure(e)->repeatEnd()) {
+            result.push_back(e);
+        }
+    }
+    return result;
+}
+
 //! What AUTOPLACE means something for
 Items placed(const Items& items)
 {
@@ -261,7 +276,7 @@ Targets typed(std::initializer_list<ElementType> list)
 }
 
 //! Parts of a compound property
-enum class Piece { Whole, X, Y, HAlign, Bold, Italic, Underline };
+enum class Piece { Whole, X, Y, HAlign, Bold, Italic, Underline, Length, StaffVisible, Stemless };
 
 struct Def {
     const char* id;
@@ -434,7 +449,17 @@ const std::vector<Def>& definitions()
         part(number("offset-y", "Position", "Down", Pid::OFFSET, movable, -500, 500, 0.1, 2, "sp"), Piece::Y),
         number("min-distance", "Position", "Min. distance", Pid::MIN_DISTANCE, marks, -50, 50, 0.1, 2, "sp"),
         number("leading-space", "Position", "Space before", Pid::LEADING_SPACE, segments, -50, 50, 0.1, 2, "sp"),
-        scaled(number("measure-width", "Position", "Measure width", Pid::USER_STRETCH, measures, 10, 1000, 5, 0, "%"), 100.0),
+
+        part(Def { "measure-length", "Measure", "Actual length", Pid::TIMESIG_ACTUAL, Kind::Text, measures, {} }, Piece::Length),
+        scaled(number("measure-width", "Measure", "Width", Pid::USER_STRETCH, measures, 10, 1000, 5, 0, "%"), 100.0),
+        toggle("measure-irregular", "Measure", "Not counted", Pid::IRREGULAR, measures),
+        number("measure-offset", "Measure", "Add to number", Pid::NO_OFFSET, measures, -9999, 9999, 1, 0, ""),
+        choice("measure-number", "Measure", "Number shown", Pid::MEASURE_NUMBER_MODE, measures,
+               { { 0, "Automatic" }, { 1, "Always" }, { 2, "Never" } }),
+        number("measure-repeats", "Measure", "Times played", Pid::REPEAT_COUNT, repeatEnds, 1, 99, 1, 0, ""),
+        toggle("measure-break-mmrest", "Measure", "Break rests here", Pid::BREAK_MMR, measures),
+        part(toggle("measure-visible", "Measure", "Staff visible", Pid::IRREGULAR, measures), Piece::StaffVisible),
+        part(toggle("measure-stemless", "Measure", "Stemless", Pid::IRREGULAR, measures), Piece::Stemless),
     };
     return defs;
 }
@@ -524,6 +549,46 @@ int fontBit(Piece p)
     return static_cast<int>(p == Piece::Bold ? FontStyle::Bold : p == Piece::Italic ? FontStyle::Italic : FontStyle::Underline);
 }
 
+//! The staves the selection is on, from first to before last
+std::pair<staff_idx_t, staff_idx_t> selectedStaves(const Score* score)
+{
+    const Selection& sel = score->selection();
+    if (sel.isRange()) {
+        return { sel.staffStart(), sel.staffEnd() };
+    }
+    const staff_idx_t staff = sel.elements().empty() ? muse::nidx : sel.elements().front()->staffIdx();
+    return staff < score->nstaves() ? std::make_pair(staff, staff + 1) : std::make_pair(staff_idx_t(0), score->nstaves());
+}
+
+//! On for the measure's selected staves: all of them
+bool measureStaffToggle(const Def& d, const EngravingItem* e)
+{
+    const Measure* measure = toMeasure(e);
+    const auto staves = selectedStaves(e->score());
+    for (staff_idx_t i = staves.first; i < staves.second; ++i) {
+        if (!(d.part == Piece::Stemless ? measure->stemless(i) : measure->visible(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ofMeasureStaves(const Def& d)
+{
+    return d.part == Piece::StaffVisible || d.part == Piece::Stemless;
+}
+
+//! "3/4"; an invalid fraction if it isn't one a measure can have
+Fraction parseLength(const std::string& text)
+{
+    int n = 0, d = 0;
+    char rest = 0;
+    if (std::sscanf(text.c_str(), " %d / %d %c", &n, &d, &rest) != 2 || n < 1 || d < 1 || d > 128 || (d & (d - 1)) != 0 || n > 16 * d) {
+        return Fraction(0, 1);
+    }
+    return Fraction(n, d);
+}
+
 bool toToggle(const Def& d, const PropertyValue& v)
 {
     return d.part == Piece::Whole ? v.toBool() : (v.toInt() & fontBit(d.part)) != 0;
@@ -544,6 +609,10 @@ std::string toText(const Def& d, const PropertyValue& v)
     if (d.kind == Kind::Colour) {
         return v.value<Color>().toString();
     }
+    if (d.part == Piece::Length) {
+        const Fraction f = v.value<Fraction>();
+        return std::to_string(f.numerator()) + "/" + std::to_string(f.denominator());
+    }
     return v.value<String>().toStdString();
 }
 
@@ -558,6 +627,12 @@ PropertyValue fromText(const Def& d, const std::string& text)
 //! As set by the style, or (if not styled) as MuseScore makes it
 bool isDefault(const Def& d, const EngravingItem* e)
 {
+    if (ofMeasureStaves(d)) {
+        return measureStaffToggle(d, e) == (d.part == Piece::StaffVisible);
+    }
+    if (d.part == Piece::Length) {
+        return toMeasure(e)->ticks() == toMeasure(e)->timesig();
+    }
     switch (e->propertyFlags(d.pid)) {
     case PropertyFlags::STYLED: return true;
     case PropertyFlags::UNSTYLED: return false;
@@ -583,6 +658,20 @@ Items targetsOf(const Def& d, const Items& items)
     targets.erase(std::remove_if(targets.begin(), targets.end(), [&d](EngravingItem* e) { return !e->getProperty(d.pid).isValid(); }),
                   targets.end());
     return targets;
+}
+
+void setMeasureStaves(const Def& d, Measure* measure, bool on)
+{
+    // as MeasurePropertiesDialog::applyToMeasure
+    const auto staves = selectedStaves(measure->score());
+    for (staff_idx_t i = staves.first; i < staves.second; ++i) {
+        const bool visible = d.part == Piece::StaffVisible ? on : measure->visible(i);
+        const bool stemless = d.part == Piece::Stemless ? on : measure->stemless(i);
+        if (measure->visible(i) != visible || measure->stemless(i) != stemless) {
+            measure->score()->undo(new ChangeMStaffProperties(measure, static_cast<int>(i), visible, stemless));
+            measure->triggerLayout();
+        }
+    }
 }
 
 const Def* find(const std::string& id)
@@ -630,7 +719,7 @@ std::vector<noqt::Property> noqt::Document::selectionProperties() const
             Property q;
             switch (d.kind) {
             case Kind::Toggle:
-                q.on = toToggle(d, v);
+                q.on = ofMeasureStaves(d) ? measureStaffToggle(d, e) : toToggle(d, v);
                 break;
             case Kind::Number:
                 q.number = toNumber(d, e, v);
@@ -680,11 +769,18 @@ bool noqt::Document::setSelectionProperty(const Property& p)
     if (d->kind == Kind::Choice && (p.choice < 0 || p.choice >= static_cast<int>(d->choices.size()))) {
         return false;
     }
+    if (d->part == Piece::Length) {
+        return m->setMeasureLengths(targets, parseLength(p.text));
+    }
     const size_t before = score->undoStack()->currentIndex();
     score->startCmd(TranslatableString("undoableAction", "Edit properties"));
     for (EngravingItem* e : targets) {
         if (d->pid == Pid::VISIBLE) {
             score->undoChangeVisible(e, p.on);
+            continue;
+        }
+        if (ofMeasureStaves(*d)) {
+            setMeasureStaves(*d, toMeasure(e), p.on);
             continue;
         }
         if (d->pid == Pid::BOX_HEIGHT) {
@@ -726,11 +822,16 @@ bool noqt::Document::resetSelectionProperty(const std::string& id)
     if (targets.empty()) {
         return false;
     }
+    if (d->part == Piece::Length) {
+        return m->setMeasureLengths(targets, Fraction(0, 1), true);
+    }
     const size_t before = score->undoStack()->currentIndex();
     score->startCmd(TranslatableString("undoableAction", "Reset properties"));
     for (EngravingItem* e : targets) {
         if (d->pid == Pid::VISIBLE) {
             score->undoChangeVisible(e, true);
+        } else if (ofMeasureStaves(*d)) {
+            setMeasureStaves(*d, toMeasure(e), d->part == Piece::StaffVisible);
         } else {
             e->undoResetProperty(d->pid);
         }
@@ -739,6 +840,39 @@ bool noqt::Document::resetSelectionProperty(const std::string& id)
     if (score->undoStack()->currentIndex() != before) {
         m->repaint();
     }
+    return true;
+}
+
+bool noqt::Document::Impl::setMeasureLengths(const std::vector<EngravingItem*>& items, Fraction length, bool nominal)
+{
+    if (!nominal && length.isZero()) {
+        message = "A measure's length is a fraction like 3/4";
+        return false;
+    }
+    std::vector<Measure*> list;
+    for (EngravingItem* e : items) {
+        Measure* measure = toMeasure(e);
+        if (measure->ticks() != (nominal ? measure->timesig() : length)) {
+            list.push_back(measure);
+        }
+    }
+    if (list.empty()) {
+        return true;
+    }
+    // notes may go: the measures are selected instead
+    Measure* first = toMeasure(items.front());
+    Measure* last = toMeasure(items.back());
+    const auto staves = selectedStaves(score);
+    score->deselectAll();
+    score->startCmd(TranslatableString("undoableAction", "Edit measure properties"));
+    for (Measure* measure : list) {
+        measure->adjustToLen(nominal ? measure->timesig() : length);
+    }
+    score->endCmd();
+    score->select(first, SelectType::RANGE, staves.first);
+    score->select(last, SelectType::RANGE, staves.second - 1);
+    score->update();
+    repaint();
     return true;
 }
 

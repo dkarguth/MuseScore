@@ -68,6 +68,9 @@ struct noqt::Document::Impl {
 
     void relayoutAfterUndo();
 
+    //! properties.cpp: measures' actual lengths (nominal: as their time signature says)
+    bool setMeasureLengths(const std::vector<mu::engraving::EngravingItem*>& measures, mu::engraving::Fraction length, bool nominal = false);
+
     //! styles.cpp: lays out and paints again; ends the command if it is this change's own
     void styleChanged(bool endCommand);
 

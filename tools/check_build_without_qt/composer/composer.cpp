@@ -927,7 +927,10 @@ public:
         m_canvas = new ScoreCanvas(this);
         buildPropertiesPane();
         m_properties->setFoldedSections(foldedProperties);
-        m_properties->onChanged = [this]() { afterChange(true); };
+        m_properties->onChanged = [this]() {
+            afterChange(true);
+            showMessage();
+        };
         m_properties->onDone = [this]() { m_canvas->SetFocus(); };
         dockPanes();
         m_canvas->onViewChanged = [this]() { updateStatus(); };
