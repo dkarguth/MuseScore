@@ -500,12 +500,17 @@ public:
         Melisma,        // to the next note, extending the syllable over it [_]
         VerseUp,        // [Up]
         VerseDown,      // [Down]
-        AddVerse,       // a verse below, on the same note [Enter]
+        AddVerse,       // a verse below, on the same note [MuseScore's Enter]
+        NextVerse,      // the next verse, at its start: where this verse's lyrics begin [Enter]
     };
 
     //! Lyrics (Ctrl+L): a lyric under the selected note or rest (verse 1, or the
     //! verse of a selected lyric), edited. Ends note input.
     bool startLyrics();
+    //! Add D.S. Words: a lyric as startLyrics(), in italics, starting with "D.S. ", with a segno
+    //! at its measure if the score has none: the words sung after the D.S., found so by Convert
+    //! to Slides
+    bool startDSWords();
     //! A new lyric on the song's first note starts with its verse's number (on at first)
     void setAutoVerseNumbers(bool on);
     //! Edits the text at a page position (a double click); false if there is none

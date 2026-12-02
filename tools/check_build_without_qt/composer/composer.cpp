@@ -1542,8 +1542,18 @@ private:
         }
 
         add("lyrics", wxT("Add"), wxT("&Lyrics"),
-            wxT("Type lyrics under the selected note (Space: next note, Ctrl+Space: a space, -: next syllable, _: hold, Enter: next verse)"),
+            wxT("Type lyrics under the selected note (Space: next note, Ctrl+Space: a space, -: next syllable, _: hold, Enter: the next verse, at its start)"),
             wxT("Ctrl+L"), [this]() { startLyrics(); }, [this]() { return m_doc && m_doc->hasSelection(); });
+        add("ds-words", wxT("Add"), wxT("&D.S. Words"),
+            wxT("Lyrics for the words sung after the D.S.: in italics, starting with \"D.S.\", with a segno there; the slides sing them after the D.S."),
+            wxT(""), [this]() {
+                const size_t revision = m_doc->revision();
+                if (!m_doc->startDSWords()) {
+                    SetStatusText(wxT("Select the note where the D.S. words start (e.g. the tenor's)"), 0);
+                }
+                afterChange(m_doc->revision() != revision);
+            },
+            [this]() { return m_doc && m_doc->hasSelection(); });
 
         // Notation for the selection, in submenus; the keys are MuseScore's
         static const std::map<std::string, const wxChar*> ADD_KEYS = {
@@ -1589,7 +1599,7 @@ private:
         cmd("split-measure-system-break", wxT("Measures"), wxT("Split With System &Break"),
             wxT("Split the measure before the selected note or rest, and start a new system there"), wxT("|"),
             noqt::Command::SplitMeasureSystemBreak);
-        add("split-measures-at", wxT("Measures"), wxT("Split Measures A&t..."),
+        add("split-measures-at", wxT("Measures"), wxT("Split Measures a&t Position..."),
             wxT("Split each selected measure at a beat"), wxT(""), [this]() { splitMeasures(); },
             [this]() { return m_doc && m_doc->canSplitMeasures(); });
         cmd("join-measures", wxT("Measures"), wxT("&Join Selected Measures"), wxT("Join the selected measures into one"),
@@ -2188,7 +2198,7 @@ private:
                 break;
             case WXK_RETURN: case WXK_NUMPAD_ENTER:
                 if (lyrics) {
-                    m_doc->lyricsMove(LM::AddVerse);
+                    m_doc->lyricsMove(LM::NextVerse); // as a typewriter: the start of the next verse
                 } else {
                     m_doc->textKey(TK::Enter, shift, ctrl);
                 }

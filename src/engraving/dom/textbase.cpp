@@ -45,6 +45,7 @@
 #include "box.h"
 #include "dynamic.h"
 #include "instrumentname.h"
+#include "lyrics.h"
 #include "measure.h"
 #include "mscore.h"
 #include "page.h"
@@ -912,6 +913,13 @@ Font TextFragment::font(const TextBase* t) const
         resolveFallback(fontType, fm, family);
     } else {
         family = format.fontFamily();
+        if (t->isLyrics() && toLyrics(t)->crowded()) {
+            // too crowded: the crowded lyrics font (e.g. a condensed one), if there is one
+            const String crowded = t->style().styleSt(Sid::lyricsCrowdedFontFace);
+            if (!crowded.isEmpty()) {
+                family = crowded;
+            }
+        }
         fontType = Font::Type::Unknown;
         font.setBold(format.bold());
         font.setItalic(format.italic());

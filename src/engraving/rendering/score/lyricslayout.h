@@ -53,11 +53,15 @@ class LyricsLayout
 public:
     LyricsLayout() = default;
 
-    static void layout(Lyrics* item, LayoutContext& ctx);
+    //! crowded: in the crowded lyrics font (see applyCrowdedFont)
+    static void layout(Lyrics* item, LayoutContext& ctx, bool crowded = false);
     static void layout(LyricsLine* item);
     static void layout(LyricsLineSegment* item, LayoutContext& ctx);
 
     static void computeVerticalPositions(System* system, LayoutContext& ctx);
+    //! Syllables too close to a neighbor in their verse, in the crowded lyrics font
+    //! (Sid::lyricsCrowdedFontFace): before the words are evened out
+    static void applyCrowdedFont(System* system, LayoutContext& ctx);
     static void justifyWords(System* system, LayoutContext& ctx);
     static void layoutVerseBraces(System* system, LayoutContext& ctx);
 

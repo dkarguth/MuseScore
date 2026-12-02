@@ -55,6 +55,12 @@ int detectVerseCount(const Score* score);
 //! Whether the score has repeats, voltas or jumps that would play some measures more than once
 bool hasRepeats(MasterScore* score);
 
+//! The words sung after a D.S. are a lyric line starting with "D.S." (often in italics, on the
+//! tenor's line), at the measures the D.S. goes back to. A D.S. without a segno there (hymnals
+//! often print the words instead of the sign): adds the segno where the words begin. Returns
+//! whether it did.
+bool addSegnoAtDSWords(MasterScore* score);
+
 struct SlidesOptions {
     int verseCount = 1;
     //! Lyric lines per verse. Hymns often give each verse one line for the first time through a

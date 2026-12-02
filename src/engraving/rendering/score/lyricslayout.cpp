@@ -50,8 +50,9 @@ using namespace mu;
 using namespace mu::engraving;
 using namespace mu::engraving::rendering::score;
 
-void LyricsLayout::layout(Lyrics* item, LayoutContext& ctx)
+void LyricsLayout::layout(Lyrics* item, LayoutContext& ctx, bool crowded)
 {
+    item->setCrowded(crowded); // (always laid out in its own font first: spacing doesn't depend on an earlier layout)
     if (!item->explicitParent()) {   // palette & clone trick
         item->setPos(PointF());
         TextLayout::layoutBaseTextBase1(item, ctx);
@@ -530,6 +531,77 @@ void LyricsLayout::createOrRemoveLyricsLine(Lyrics* item, LayoutContext& ctx)
 //    each verse on a system is left-aligned with the other verses. If the words at the start of
 //    the system are too crowded, the verses start further left, below the clef and key signature.
 //---------------------------------------------------------
+
+//---------------------------------------------------------
+//   applyCrowdedFont
+//    A syllable closer to its neighbor in the verse than the least room between them
+//    (plus Sid::lyricsCrowdedGap) is too crowded: both are laid out again in the crowded
+//    lyrics font, if the style has one (e.g. a condensed font). Only those: not the line or
+//    the verse. Judged on the lyrics in their own fonts, as laid out with the measures, so
+//    the result doesn't depend on an earlier layout.
+//---------------------------------------------------------
+
+void LyricsLayout::applyCrowdedFont(System* system, LayoutContext& ctx)
+{
+    if (ctx.conf().styleSt(Sid::lyricsCrowdedFontFace).isEmpty()) {
+        return;
+    }
+    const bool reflow = ctx.conf().styleB(Sid::lyricsJustifyWords);
+    const double extra = ctx.conf().styleMM(Sid::lyricsCrowdedGap);
+    const double minDistance = ctx.conf().styleMM(Sid::lyricsMinDistance);
+
+    std::map<std::tuple<staff_idx_t, int, bool>, std::vector<Lyrics*> > verses;
+    for (MeasureBase* mb : system->measures()) {
+        if (!mb->isMeasure()) {
+            continue;
+        }
+        for (Segment& segment : toMeasure(mb)->segments()) {
+            if (!segment.isChordRestType()) {
+                continue;
+            }
+            for (EngravingItem* element : segment.elist()) {
+                if (!element || !element->isChordRest()) {
+                    continue;
+                }
+                const Staff* staff = element->staff();
+                if (staff && !staff->show()) {
+                    continue;
+                }
+                for (Lyrics* lyrics : toChordRest(element)->lyrics()) {
+                    if (lyrics->visible() && !lyrics->plainText().isEmpty()) {
+                        verses[{ element->staffIdx(), lyrics->verse(), lyrics->placeAbove() }].push_back(lyrics);
+                    }
+                }
+            }
+        }
+    }
+
+    std::set<Lyrics*> crowded;
+    for (const auto& [key, lyrics] : verses) {
+        for (size_t i = 1; i < lyrics.size(); ++i) {
+            const Lyrics* a = lyrics[i - 1];
+            const Lyrics* b = lyrics[i];
+            const double gap = (b->pageX() + b->ldata()->bbox().left()) - (a->pageX() + a->ldata()->bbox().right());
+            double least = HorizontalSpacing::minReflowLyricsGap(a, b);
+            const bool wordContinues = a->syllabic() == LyricsSyllabic::BEGIN || a->syllabic() == LyricsSyllabic::MIDDLE;
+            if (!reflow && !wordContinues) {
+                least = minDistance; // (between words, the notes are spaced for this much)
+            }
+            if (wordContinues) {
+                // room for the hyphen, whether or not it is always shown
+                least = std::max(least, ctx.conf().styleMM(Sid::lyricsDashMinLength).val() + 2 * ctx.conf().styleMM(Sid::lyricsDashPad).val());
+            }
+            // inside a word, only when there isn't room for its hyphen (the extra is for words)
+            if (gap < least + (wordContinues ? 0.0 : extra)) {
+                crowded.insert(lyrics[i - 1]);
+                crowded.insert(lyrics[i]);
+            }
+        }
+    }
+    for (Lyrics* lyrics : crowded) {
+        layout(lyrics, ctx, true);
+    }
+}
 
 void LyricsLayout::justifyWords(System* system, LayoutContext& ctx)
 {

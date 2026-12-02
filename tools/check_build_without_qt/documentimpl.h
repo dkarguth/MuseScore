@@ -77,6 +77,8 @@ struct noqt::Document::Impl {
     void startEditText(mu::engraving::TextBase* text);
     //! Ends editing (an empty text is removed, as in MuseScore)
     void endEditText();
+    //! textediting.cpp: Document::startLyrics(); dsWords: startDSWords() (in italics, with a segno)
+    bool startLyricsIn(bool dsWords);
 
     void relayoutAfterUndo();
 
@@ -106,4 +108,6 @@ struct noqt::Document::Impl {
 namespace noqt::detail {
 const mu::engraving::Page* pageOf(const mu::engraving::EngravingItem* e);
 size_t pageIndex(const mu::engraving::MasterScore* score, const mu::engraving::Page* page);
+//! styles.cpp: forgets what the style dialog kept about a score (when it is closed)
+void forgetStyleState(const mu::engraving::MasterScore* score);
 }

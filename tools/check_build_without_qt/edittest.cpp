@@ -83,7 +83,7 @@ static const std::map<std::string, Command> COMMANDS = {
 using LM = noqt::Document::LyricsMove;
 static const std::map<std::string, LM> LYRICS_MOVES = {
     { "space", LM::NextWord }, { "shift+space", LM::PrevWord }, { "hyphen", LM::NextSyllable }, { "underscore", LM::Melisma },
-    { "up", LM::VerseUp }, { "down", LM::VerseDown }, { "enter", LM::AddVerse },
+    { "up", LM::VerseUp }, { "down", LM::VerseDown }, { "enter", LM::NextVerse }, { "add-verse", LM::AddVerse }, { "prev", LM::Prev }, { "next", LM::Next },
 };
 using TK = noqt::Document::TextKey;
 static const std::map<std::string, TK> TEXT_KEYS = {
@@ -300,6 +300,8 @@ int main(int argc, char** argv)
             }
             std::printf("start %.3f end %.3f length %.3f\n", p.start, p.rangeEnd, p.length);
             ok = true;
+        } else if (arg == "ds-words") {
+            ok = doc->startDSWords();
         } else if (arg == "follow:on" || arg == "follow:off") {
             doc->setFollowSoprano(arg == "follow:on");
             ok = true;

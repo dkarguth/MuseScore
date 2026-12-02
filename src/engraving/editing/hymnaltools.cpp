@@ -272,13 +272,201 @@ int detectVerseCount(const Score* score)
     return std::max(1, maxVerse + 1);
 }
 
+static Measure* missingSegno(const Score* score, String& label);
+
 bool hasRepeats(MasterScore* score)
 {
+    // (a D.S. whose segno is only given by where its words are: see addSegnoAtDSWords)
+    String label;
+    if (missingSegno(score, label)) {
+        return true;
+    }
     const bool expand = score->expandRepeats();
     score->setExpandRepeats(true);
     const bool result = score->repeatList().size() > 1;
     score->setExpandRepeats(expand);
     return result;
+}
+
+//---------------------------------------------------------
+//   D.S. words
+//    Hymnals print the words sung after a D.S. once, as a lyric line starting with "D.S."
+//    (usually in italics, on the tenor's line). The slides sing them where the D.S. goes back to.
+//---------------------------------------------------------
+
+//! The text of a lyric starting with "D.S." (as "D.S. - Send", "D.S.: Send", "D. S. Send"),
+//! without it; empty if it doesn't start so
+static String withoutDS(const String& plain, bool& isDS)
+{
+    const std::string s = plain.toStdString();
+    size_t i = 0;
+    auto skipSpaces = [&]() {
+        for (;;) {
+            if (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
+                ++i;
+            } else if (s.compare(i, 2, "\xc2\xa0") == 0) { // no-break space
+                i += 2;
+            } else {
+                break;
+            }
+        }
+    };
+    int dots = 0;
+    auto letter = [&](char c) {
+        skipSpaces();
+        if (i < s.size() && (s[i] == c || s[i] == c + ('a' - 'A'))) {
+            ++i;
+            skipSpaces();
+            if (i < s.size() && s[i] == '.') {
+                ++i;
+                ++dots;
+            }
+            return true;
+        }
+        return false;
+    };
+    isDS = letter('D') && letter('S') && dots > 0; // (not a word starting with "Ds")
+    if (!isDS) {
+        return plain;
+    }
+    skipSpaces();
+    // a dash or colon after it
+    if (i < s.size() && (s[i] == '-' || s[i] == ':')) {
+        ++i;
+    } else if (s.compare(i, 3, "\xe2\x80\x93") == 0 || s.compare(i, 3, "\xe2\x80\x94") == 0) { // en, em dash
+        i += 3;
+    }
+    skipSpaces();
+    return String::fromStdString(s.substr(i));
+}
+
+struct DSSyllable {
+    track_idx_t track = 0;
+    int verse = 0;
+    bool above = false;
+    Fraction tick;          // in the score it came from
+    String text;            // without "D.S."
+    LyricsSyllabic syllabic = LyricsSyllabic::SINGLE;
+    Fraction ticks;         // its melisma
+};
+
+//! The D.S. lines: from a lyric starting with "D.S." on, the lyrics of its line on the
+//! following chords of its voice, until a chord without one (rests don't end it)
+static std::vector<DSSyllable> dsWords(const Score* score)
+{
+    std::vector<DSSyllable> words;
+    struct Line {
+        bool active = false;
+        Fraction melismaEnd;
+        const Measure* lastMeasure = nullptr; // of its last syllable
+    };
+    std::map<std::tuple<track_idx_t, int, bool>, Line> lines;
+    for (const Segment* s = score->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+        for (const EngravingItem* e : s->elist()) {
+            if (!e || !e->isChordRest()) {
+                continue;
+            }
+            const ChordRest* cr = toChordRest(e);
+            std::set<std::tuple<track_idx_t, int, bool> > here;
+            for (const Lyrics* l : cr->lyrics()) {
+                const auto key = std::make_tuple(cr->track(), l->verse(), l->placeAbove());
+                here.insert(key);
+                bool isDS = false;
+                const String text = withoutDS(l->plainText(), isDS);
+                Line& line = lines[key];
+                if (isDS) {
+                    line.active = true;
+                }
+                if (line.active) {
+                    words.push_back({ cr->track(), l->verse(), l->placeAbove(), cr->tick(), text, l->syllabic(), l->ticks() });
+                    line.melismaEnd = cr->tick() + l->ticks();
+                    line.lastMeasure = cr->measure();
+                }
+            }
+            if (!cr->isChord()) {
+                continue;
+            }
+            // a whole measure of chords without a syllable of an active line ends it (not one chord:
+            // a voice can have more notes than syllables), unless a melisma covers them
+            for (auto& [key, line] : lines) {
+                const Measure* m = cr->measure();
+                const bool measureLater = line.lastMeasure && m != line.lastMeasure && m != line.lastMeasure->nextMeasure();
+                if (line.active && std::get<0>(key) == cr->track() && !here.count(key) && cr->tick() >= line.melismaEnd && measureLater) {
+                    line.active = false;
+                }
+            }
+        }
+    }
+    return words;
+}
+
+//! A syllable ending a phrase: with punctuation (before any closing quotes)
+static bool endsPhrase(const Lyrics* l)
+{
+    std::u32string t = l->plainText().toStdU32String();
+    while (!t.empty() && (t.back() == U' ' || t.back() == U'"' || t.back() == U'\'' || t.back() == U'\u2019' || t.back() == U'\u201D')) {
+        t.pop_back();
+    }
+    if (t.empty()) {
+        return false;
+    }
+    const char32_t c = t.back();
+    return c == U',' || c == U'.' || c == U';' || c == U':' || c == U'!' || c == U'?';
+}
+
+//! A D.S. without a segno to go back to, in a score with D.S. words: hymnals often print the
+//! words instead of the sign. The measure where the words begin, and the label to give the
+//! segno there; null if none is missing.
+static Measure* missingSegno(const Score* score, String& label)
+{
+    std::set<String> labels;
+    std::vector<String> wanted;
+    for (const MeasureBase* mb = score->first(); mb; mb = mb->next()) {
+        for (const EngravingItem* e : mb->el()) {
+            if (e->isMarker()) {
+                labels.insert(toMarker(e)->label());
+            } else if (e->isJump()) {
+                wanted.push_back(toJump(e)->jumpTo());
+            }
+        }
+    }
+    label.clear();
+    for (const String& to : wanted) {
+        if (to.startsWith(u"segno") && !labels.count(to)) {
+            label = to;
+            break;
+        }
+    }
+    if (label.isEmpty()) {
+        return nullptr;
+    }
+    const std::vector<DSSyllable> words = dsWords(score);
+    if (words.empty()) {
+        return nullptr;
+    }
+    Fraction first = words.front().tick;
+    for (const DSSyllable& w : words) {
+        first = std::min(first, w.tick);
+    }
+    return score->tick2measure(first);
+}
+
+bool addSegnoAtDSWords(MasterScore* score)
+{
+    String label;
+    Measure* m = missingSegno(score, label);
+    if (!m) {
+        return false;
+    }
+    Marker* segno = Factory::createMarker(m);
+    segno->setTrack(0);
+    segno->setParent(m);
+    segno->setMarkerType(MarkerType::SEGNO);
+    segno->setLabel(label);
+    score->startCmd(TranslatableString::untranslatable("Add segno"));
+    score->undoAddElement(segno);
+    score->endCmd();
+    return true;
 }
 
 static void addBreak(Score* score, Measure* m, LayoutBreakType type)
@@ -341,8 +529,21 @@ static MasterScore* fixJumpsToFine(MasterScore* score)
 
 MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
 {
+    // a D.S. without its segno: the segno where the D.S. words begin (on a copy; the original stays)
+    std::unique_ptr<MasterScore> withSegno;
+    {
+        String label;
+        if (missingSegno(original, label)) {
+            withSegno.reset(original->clone());
+            addSegnoAtDSWords(withSegno.get());
+            withSegno->doLayout();
+            original = withSegno.get();
+        }
+    }
     const bool expandWas = original->expandRepeats();
     const bool unroll = o.expandRepeats && hasRepeats(original);
+    // the words sung after a D.S., where the original prints them
+    const std::vector<DSSyllable> dsLines = unroll ? dsWords(original) : std::vector<DSSyllable>();
 
     // Hymnals write "D.S." or "D.C." next to a "Fine" mark to mean D.S./D.C. al Fine. If the jump is set
     // to play to the end although there is a Fine, write it out as al Fine (on a copy; the original stays)
@@ -490,6 +691,92 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
             base->undoRemoveElement(l);
         }
     }
+    // D.S. words (a lyric line starting with "D.S."): sung on the melody where the D.S. goes back
+    // to, without "D.S." and in the lyrics' own style (not the italics of the printed line); not
+    // shown where they are printed
+    if (unroll && !dsLines.empty()) {
+        std::set<std::tuple<track_idx_t, int, bool, Fraction> > printed;
+        std::map<Fraction, const DSSyllable*> bySourceTick;   // (one line, if several voices have one)
+        for (const DSSyllable& w : dsLines) {
+            printed.insert({ w.track, w.verse, w.above, w.tick });
+            bySourceTick.insert({ w.tick, &w });
+        }
+        std::vector<Lyrics*> toRemove;
+        std::vector<std::pair<Fraction, const DSSyllable*> > sung;
+        for (Segment* s = base->firstSegment(SegmentType::ChordRest); s; s = s->next1(SegmentType::ChordRest)) {
+            const Fraction source = sourceTickAt(s->tick());
+            for (EngravingItem* e : s->elist()) {
+                if (e && e->isChordRest()) {
+                    for (Lyrics* l : toChordRest(e)->lyrics()) {
+                        if (printed.count({ l->track(), l->verse(), l->placeAbove(), source })) {
+                            toRemove.push_back(l);
+                        }
+                    }
+                }
+            }
+            auto it = bySourceTick.find(source);
+            if (it != bySourceTick.end() && passAt(s->tick()) >= 1) {
+                sung.push_back({ s->tick(), it->second });
+            }
+        }
+        for (Lyrics* l : toRemove) {
+            base->undoRemoveElement(l);
+        }
+        // in the verse part, each copy keeps its own verse (step 3): every verse sings them
+        // the melody sings only them there: from the first to the end of the last
+        if (!sung.empty()) {
+            const Fraction from = sung.front().first;
+            const Fraction to = sung.back().first + sung.back().second->ticks;
+            std::vector<Lyrics*> melodyWords;
+            for (Segment* s = base->tick2segment(from, true, SegmentType::ChordRest); s && s->tick() <= to;
+                 s = s->next1(SegmentType::ChordRest)) {
+                if (EngravingItem* e = s->element(0); e && e->isChordRest()) {
+                    for (Lyrics* l : toChordRest(e)->lyrics()) {
+                        melodyWords.push_back(l);
+                    }
+                }
+            }
+            for (Lyrics* l : melodyWords) {
+                base->undoRemoveElement(l);
+            }
+        }
+        const int verseLines = std::max(1, o.verseCount) * std::max(1, o.linesPerVerse);
+        std::vector<Lyrics*> previous;
+        for (const auto& [tick, w] : sung) {
+            Segment* s = base->tick2segment(tick, true, SegmentType::ChordRest);
+            EngravingItem* e = s ? s->element(0) : nullptr;
+            if (!e || !e->isChord()) {
+                // no melody note here: the syllable goes with the one before
+                for (Lyrics* p : previous) {
+                    const bool continues = p->syllabic() == LyricsSyllabic::BEGIN || p->syllabic() == LyricsSyllabic::MIDDLE;
+                    const bool starts = p->syllabic() == LyricsSyllabic::BEGIN || p->syllabic() == LyricsSyllabic::SINGLE;
+                    const bool ends = w->syllabic == LyricsSyllabic::END || w->syllabic == LyricsSyllabic::SINGLE;
+                    p->setPlainText(p->plainText() + (continues ? String() : String(u" ")) + w->text);
+                    p->setSyllabic(starts ? (ends ? LyricsSyllabic::SINGLE : LyricsSyllabic::BEGIN)
+                                   : (ends ? LyricsSyllabic::END : LyricsSyllabic::MIDDLE));
+                }
+                continue;
+            }
+            ChordRest* melody = toChordRest(e);
+            std::vector<Lyrics*> old(melody->lyrics().begin(), melody->lyrics().end());
+            for (Lyrics* l : old) {
+                base->undoRemoveElement(l);
+            }
+            previous.clear();
+            const bool inChorus = ctick >= Fraction(0, 1) && tick >= ctick; // (the chorus keeps all its lines)
+            for (int v = 0; v < (inChorus ? 1 : verseLines); ++v) {
+                Lyrics* l = Factory::createLyrics(melody);
+                l->setTrack(melody->track());
+                l->setParent(melody);
+                l->setVerse(v);
+                l->setPlainText(w->text);
+                l->setSyllabic(w->syllabic);
+                l->setTicks(w->ticks);
+                base->undoAddElement(l);
+                previous.push_back(l);
+            }
+        }
+    }
     if (ctick > Fraction(0, 1)) {
         const Measure* m = base->tick2measure(ctick);
         if (m && m->tick() != ctick) {
@@ -548,6 +835,13 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
         const Fraction copyEnd = copyStart + verseLen;
         std::vector<Lyrics*> toRemove;
         std::vector<Lyrics*> toRenumber;
+        // per voice, its chords and rests in order: this verse's syllable, verse 1's
+        struct Note {
+            ChordRest* cr;
+            Lyrics* own;
+            Lyrics* shared;
+        };
+        std::map<track_idx_t, std::vector<Note> > voices;
         for (Segment* s = base->tick2segment(copyStart, true, SegmentType::ChordRest); s && s->tick() < copyEnd;
              s = s->next1(SegmentType::ChordRest)) {
             for (EngravingItem* e : s->elist()) {
@@ -556,12 +850,90 @@ MasterScore* convertToSlides(MasterScore* original, const SlidesOptions& o)
                 }
                 const int pass = passAt(s->tick() - copyStart + startTick);
                 const int wanted = k * linesPerVerse + std::min(pass, linesPerVerse - 1);
-                for (Lyrics* l : toChordRest(e)->lyrics()) {
+                const int verseOne = std::min(pass, linesPerVerse - 1);
+                ChordRest* cr = toChordRest(e);
+                Note n { cr, nullptr, nullptr };
+                for (Lyrics* l : cr->lyrics()) {
                     if (l->verse() == wanted) {
-                        toRenumber.push_back(l);
+                        n.own = l;
+                    } else if (l->verse() == verseOne) {
+                        n.shared = l;
                     } else {
                         toRemove.push_back(l);
                     }
+                }
+                voices[cr->track()].push_back(n);
+            }
+        }
+        // Words all verses share are often printed once, as verse 1: where this verse has no words
+        // for a stretch of at least two of verse 1's syllables, starting with a word, it takes
+        // verse 1's. Not a syllable held over slurred notes: after one ending in a hyphen, or held
+        // by a melisma, or a single one.
+        for (auto& [track, notes] : voices) {
+            std::vector<bool> inherit(notes.size(), false);
+            const Lyrics* lastOwn = nullptr;
+            const Lyrics* lastShared = nullptr; // verse 1's syllable before
+            Fraction heldUntil(-1, 1);
+            size_t i = 0;
+            while (i < notes.size()) {
+                if (notes[i].own) {
+                    lastOwn = notes[i].own;
+                    heldUntil = notes[i].cr->tick() + lastOwn->ticks();
+                    if (notes[i].shared) {
+                        lastShared = notes[i].shared;
+                    }
+                    ++i;
+                    continue;
+                }
+                size_t end = i;
+                while (end < notes.size() && !notes[end].own) {
+                    ++end;
+                }
+                // the stretch [i, end) without this verse's words
+                std::vector<size_t> sharedAt;
+                for (size_t j = i; j < end; ++j) {
+                    if (notes[j].shared && notes[j].cr->tick() >= heldUntil) {
+                        sharedAt.push_back(j);
+                    }
+                }
+                // Verse 1 in the middle of the words this verse sang last (this one held its last
+                // syllable): not those, but from where they end (punctuation), or else the next measure
+                if (lastOwn && lastShared && !endsPhrase(lastShared) && !sharedAt.empty()) {
+                    size_t p = 0;
+                    while (p < sharedAt.size() && !endsPhrase(notes[sharedAt[p]].shared)) {
+                        ++p;
+                    }
+                    if (p < sharedAt.size()) {
+                        sharedAt.erase(sharedAt.begin(), sharedAt.begin() + p + 1);
+                    } else {
+                        const Measure* m = notes[i].cr->measure();
+                        sharedAt.erase(std::remove_if(sharedAt.begin(), sharedAt.end(),
+                                                      [&](size_t j) { return notes[j].cr->measure() == m; }), sharedAt.end());
+                    }
+                }
+                const bool afterHyphen = lastOwn && (lastOwn->syllabic() == LyricsSyllabic::BEGIN
+                                                     || lastOwn->syllabic() == LyricsSyllabic::MIDDLE);
+                const bool startsWord = !sharedAt.empty()
+                                        && (notes[sharedAt.front()].shared->syllabic() == LyricsSyllabic::BEGIN
+                                            || notes[sharedAt.front()].shared->syllabic() == LyricsSyllabic::SINGLE);
+                if (!afterHyphen && startsWord && sharedAt.size() >= 2) {
+                    for (size_t j : sharedAt) {
+                        inherit[j] = true;
+                    }
+                }
+                for (size_t j = i; j < end; ++j) {
+                    if (notes[j].shared) {
+                        lastShared = notes[j].shared;
+                    }
+                }
+                i = end;
+            }
+            for (size_t j = 0; j < notes.size(); ++j) {
+                if (notes[j].own) {
+                    toRenumber.push_back(notes[j].own);
+                }
+                if (notes[j].shared) {
+                    (inherit[j] ? toRenumber : toRemove).push_back(notes[j].shared);
                 }
             }
         }

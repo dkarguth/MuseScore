@@ -89,6 +89,9 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(lyricsJustifyMaxShift,                      1.0_sp),
     styleDef(lyricsJustifyMinWordGap,                    0.75_sp),
     styleDef(lyricsJustifyMaxWordGap,                    1.5_sp),
+    styleDef(lyricsCrowdedFontFace,                      String()), // for lyrics too crowded (e.g. a condensed font); empty: none
+    styleDef(lyricsCrowdedGap,                           0.0_sp),   // crowded: closer to the next syllable than its minimum and this
+    styleDef(lyricsBetweenStaves,                        true),     // new lyrics on the last staff above it, else below: between the staves
     styleDef(lyricsLinesPerVerse,                        1),
 
     styleDef(lyricsMelismaPad,                           0.20_sp),  // the empty space before a melisma line

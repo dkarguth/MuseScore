@@ -952,6 +952,21 @@ TextBase* Score::addText(TextStyleType type, EngravingItem* destinationElement)
         lyrics->setParent(chordRest);
         lyrics->setProperty(Pid::VERSE, no);
 
+        // between the staves (Sid::lyricsBetweenStaves): above the last staff shown, below the others
+        if (style().styleB(Sid::lyricsBetweenStaves)) {
+            bool lastShown = true;
+            for (staff_idx_t i = chordRest->staffIdx() + 1; i < nstaves(); ++i) {
+                if (staff(i)->show()) {
+                    lastShown = false;
+                    break;
+                }
+            }
+            const PlacementV between = lastShown && chordRest->staffIdx() > 0 ? PlacementV::ABOVE : PlacementV::BELOW;
+            if (lyrics->placement() != between) {
+                lyrics->setPlacement(between);
+                lyrics->setPropertyFlags(Pid::PLACEMENT, PropertyFlags::UNSTYLED);
+            }
+        }
         textBox = lyrics;
         undoAddElement(textBox);
         break;

@@ -411,7 +411,12 @@ noqt::Document::Document()
 {
 }
 
-noqt::Document::~Document() = default;
+noqt::Document::~Document()
+{
+    if (m && m->score) {
+        noqt::detail::forgetStyleState(m->score);
+    }
+}
 
 //! What EngravingProject::setupMasterScore does with a score just read. (Without the padding
 //! tables, the score's own distances - lyrics, barlines, accidentals... - had no effect.)

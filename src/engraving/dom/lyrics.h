@@ -69,6 +69,10 @@ public:
     // horizontal shift applied by lyrics word justification (layout state; reset by Lyrics layout)
     double justifyShift() const { return m_justifyShift; }
     void setJustifyShift(double v) { m_justifyShift = v; }
+    //! Laid out in the crowded lyrics font (Sid::lyricsCrowdedFontFace): it was too close
+    //! to the next or previous syllable. Set by layout, not saved.
+    bool crowded() const { return m_crowded; }
+    void setCrowded(bool v) { m_crowded = v; }
 
     // braces grouping the lyric lines of one verse (Sid::lyricsLinesPerVerse), with the verse
     // number; layout state in this item's coordinates, set on the lyric the brace is drawn next to
@@ -130,6 +134,7 @@ private:
     Fraction m_ticks;          // if > 0 then draw an underline to tick() + _ticks (melisma)
     LyricsSyllabic m_syllabic = LyricsSyllabic::SINGLE;
     double m_justifyShift = 0.0;
+    bool m_crowded = false;
     std::vector<VerseBrace> m_verseBraces;
     LyricsLine* m_separator = nullptr;
     bool m_needRemoveInvalidSegments = false;

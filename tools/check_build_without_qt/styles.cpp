@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <set>
 #include <unordered_map>
 
 #include "engraving/editing/editscoreproperties.h"
@@ -206,10 +207,81 @@ std::vector<Choice> musicFonts()
              { 6, "Finale Maestro" }, { 7, "Finale Broadway" } };
 }
 
+// --- Even lines of lyrics as the odd ones ------------------------------------------------
+
+//! The style values of odd and even lines of lyrics, in pairs (odd, even)
+const std::vector<std::pair<Sid, Sid> >& lyricsLinePairs()
+{
+    static const std::vector<std::pair<Sid, Sid> > pairs = [] {
+        std::vector<std::pair<Sid, Sid> > list;
+        const TextStyle* odd = textStyle(TextStyleType::LYRICS_ODD);
+        const TextStyle* even = textStyle(TextStyleType::LYRICS_EVEN);
+        for (const TextStyleProperty& o : *odd) {
+            for (const TextStyleProperty& e : *even) {
+                if (o.type == e.type && o.sid != Sid::NOSTYLE && e.sid != Sid::NOSTYLE && o.sid != e.sid) {
+                    list.emplace_back(o.sid, e.sid);
+                    break;
+                }
+            }
+        }
+        return list;
+    }();
+    return pairs;
+}
+
+bool isEvenLyricsSid(Sid sid)
+{
+    for (const auto& p : lyricsLinePairs()) {
+        if (p.second == sid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//! Scores whose even lines were set apart from the odd ones in this session (while
+//! they are equal, they are otherwise taken to be the same)
+std::set<const MasterScore*>& separateLyricsLines()
+{
+    static std::set<const MasterScore*> scores;
+    return scores;
+}
+
+//! "Even lines same as odd lines": every even line style value as its odd one
+bool lyricsLinesLinked(const MasterScore* score)
+{
+    if (separateLyricsLines().count(score)) {
+        return false;
+    }
+    for (const auto& p : lyricsLinePairs()) {
+        if (!(score->style().value(p.first) == score->style().value(p.second))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//! Changes to odd lines, made to even lines too while they are linked
+void mirrorLyricsLines(const MasterScore* score, Values& values)
+{
+    if (!lyricsLinesLinked(score)) {
+        return;
+    }
+    for (const auto& p : lyricsLinePairs()) {
+        auto it = values.find(p.first);
+        if (it != values.end()) {
+            values[p.second] = it->second;
+        }
+    }
+}
+
 void addTextStyle(std::vector<StylePage>& pages, const char* title, std::initializer_list<std::pair<const char*, TextStyleType> > styles)
 {
     StylePage page;
     page.name = title;
+    if (std::string(title) == "Text: Lyrics") {
+        page.rows.push_back(special("Even lines", "Same as odd lines", "lyrics-even-as-odd"));
+    }
     for (const auto& style : styles) {
         const TextStyle* ts = textStyle(style.second);
         if (!ts) {
@@ -383,6 +455,7 @@ const std::vector<StylePage>& pages()
           } },
         { "Lyrics", {
               row("Position", "Placement", Sid::lyricsPlacement, { { 0, "Above" }, { 1, "Below" } }),
+              row("Position", "New lyrics between the staves", Sid::lyricsBetweenStaves),
               piece(row("Position", "Below staff", Sid::lyricsPosBelow), Piece::Y),
               piece(row("Position", "Above staff", Sid::lyricsPosAbove), Piece::Y),
               row("Position", "Min. top distance", Sid::lyricsMinTopDistance),
@@ -396,6 +469,8 @@ const std::vector<StylePage>& pages()
               row("Even out space between words", "Max. shift", Sid::lyricsJustifyMaxShift),
               row("Even out space between words", "Min. word gap", Sid::lyricsJustifyMinWordGap),
               row("Even out space between words", "Max. word gap", Sid::lyricsJustifyMaxWordGap),
+              row("Crowded lyrics", "Font", Sid::lyricsCrowdedFontFace),
+              row("Crowded lyrics", "Closer than min. +", Sid::lyricsCrowdedGap),
               row("Hyphens", "Always show", Sid::lyricsDashForce),
               row("Hyphens", "Min. length", Sid::lyricsDashMinLength),
               row("Hyphens", "Max. length", Sid::lyricsDashMaxLength),
@@ -478,6 +553,12 @@ int fontBit(Piece p)
 bool isFontSid(Sid sid)
 {
     return MStyle::valueType(sid) == P_TYPE::STRING && endsWith(MStyle::valueName(sid), "FontFace");
+}
+
+//! A text font, for "All text" (not the crowded lyrics font: that one is empty when unused)
+bool isTextFontSid(Sid sid)
+{
+    return sid != Sid::lyricsCrowdedFontFace && isFontSid(sid);
 }
 
 // --- The page: values made from several styles -------------------------------------
@@ -569,6 +650,10 @@ bool toProperty(const MasterScore* score, const Row& r, Property& p)
         p.unit = unit;
     };
 
+    // (even lines of lyrics as the odd ones: theirs aren't shown)
+    if (r.special.empty() && (isEvenLyricsSid(r.sid) || r.section == "Lyrics, even lines") && lyricsLinesLinked(score)) {
+        return false;
+    }
     if (!r.special.empty()) {
         PageGeometry g(style);
         const std::string& id = r.special;
@@ -588,6 +673,10 @@ bool toProperty(const MasterScore* score, const Row& r, Property& p)
             choose(paper);
         } else if (id == "orientation") {
             choose(g.width > g.height ? 1 : 0);
+        } else if (id == "lyrics-even-as-odd") {
+            p.kind = Kind::Toggle;
+            p.on = lyricsLinesLinked(score);
+            p.isDefault = p.on;
         } else if (id == "two-sided") {
             p.kind = Kind::Toggle;
             p.on = g.twoSided;
@@ -612,7 +701,7 @@ bool toProperty(const MasterScore* score, const Row& r, Property& p)
             bool first = true;
             for (int i = 0; i < static_cast<int>(Sid::STYLES); ++i) {
                 const Sid sid = static_cast<Sid>(i);
-                if (!isFontSid(sid)) {
+                if (!isTextFontSid(sid)) {
                     continue;
                 }
                 const std::string font = style.styleSt(sid).toStdString();
@@ -727,7 +816,7 @@ Values fromProperty(const MasterScore* score, const Row& r, const Property& p)
         } else if (id == "all-text-fonts") {
             for (int i = 0; i < static_cast<int>(Sid::STYLES); ++i) {
                 const Sid sid = static_cast<Sid>(i);
-                if (isFontSid(sid)) {
+                if (isTextFontSid(sid)) {
                     values[sid] = String::fromUtf8(p.text.c_str());
                 }
             }
@@ -923,10 +1012,30 @@ bool noqt::Document::setStyleProperty(const Property& p)
     if (own) {
         score->startCmd(TranslatableString("undoableAction", "Edit style"));
     }
+    if (r->special == "lyrics-even-as-odd") {
+        // on: the even lines become as the odd ones; off: they are set apart (and shown)
+        Values values;
+        if (p.on) {
+            separateLyricsLines().erase(score);
+            for (const auto& pair : lyricsLinePairs()) {
+                if (!(score->style().value(pair.second) == score->style().value(pair.first))) {
+                    values[pair.second] = score->style().value(pair.first);
+                }
+            }
+        } else {
+            separateLyricsLines().insert(score);
+        }
+        if (!values.empty()) {
+            score->undoChangeStyleValues(std::move(values));
+        }
+        m->styleChanged(own);
+        return true;
+    }
     if (r->special == "first-page") {
         score->undoChangePageNumberOffset(static_cast<int>(std::lround(p.number)) - 1);
     } else {
         Values values = fromProperty(score, *r, p);
+        mirrorLyricsLines(score, values);
         for (auto it = values.begin(); it != values.end();) {
             it = score->style().value(it->first) == it->second ? values.erase(it) : std::next(it);
         }
@@ -963,7 +1072,7 @@ bool noqt::Document::resetStyleProperty(const std::string& id)
             values[Sid::musicalTextFont] = def.value(Sid::musicalTextFont);
         } else if (r->special == "all-text-fonts") {
             for (int i = 0; i < static_cast<int>(Sid::STYLES); ++i) {
-                if (isFontSid(static_cast<Sid>(i))) {
+                if (isTextFontSid(static_cast<Sid>(i))) {
                     values[static_cast<Sid>(i)] = def.value(static_cast<Sid>(i));
                 }
             }
@@ -980,6 +1089,7 @@ bool noqt::Document::resetStyleProperty(const std::string& id)
         } else if (r->special.empty()) {
             values[r->sid] = def.value(r->sid);
         }
+        mirrorLyricsLines(score, values);
         if (!values.empty()) {
             score->undoChangeStyleValues(std::move(values));
         }
@@ -1100,4 +1210,9 @@ bool noqt::Document::setScoreProperties(const std::vector<Property>& properties,
     score->endCmd();
     m->repaint();
     return true;
+}
+
+void noqt::detail::forgetStyleState(const MasterScore* score)
+{
+    separateLyricsLines().erase(score);
 }

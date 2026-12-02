@@ -31,6 +31,7 @@
 #include "engraving/dom/chord.h"
 #include "engraving/dom/chordrest.h"
 #include "engraving/dom/factory.h"
+#include "engraving/dom/marker.h"
 #include "engraving/dom/lyrics.h"
 #include "engraving/dom/measure.h"
 #include "engraving/dom/note.h"
@@ -228,8 +229,10 @@ PartialLyricsLine* createPartialLine(Score* score, bool melisma, const LyricsSty
 
 // --- Starting and ending --------------------------------------------------------
 
-bool noqt::Document::startLyrics()
+//! startLyrics(), and startDSWords() (dsWords: in italics, with a segno where they begin)
+bool noqt::Document::Impl::startLyricsIn(bool dsWords)
 {
+    Impl* m = this;
     // as NotationActionController::addText(LYRICS_ODD) and NotationInteraction::addText
     MasterScore* score = m->score;
     m->endEditText();
@@ -262,10 +265,43 @@ bool noqt::Document::startLyrics()
         score->endCmd(true);
         return false;
     }
+    if (dsWords) {
+        // "D.S. ", the whole lyric in italics as its own style (not only its characters'): the
+        // syllables typed after it take it
+        text->undoChangeProperty(Pid::TEXT, PropertyValue(String(u"D.S. ")));
+        // below the staff, as hymnals print them (even where new lyrics go between the staves)
+        if (text->placement() != PlacementV::BELOW) {
+            text->undoChangeProperty(Pid::PLACEMENT, PropertyValue(PlacementV::BELOW), PropertyFlags::UNSTYLED);
+        }
+        int style = text->getProperty(Pid::FONT_STYLE).toInt();
+        if (style == static_cast<int>(FontStyle::Undefined)) {
+            style = 0;
+        }
+        text->undoChangeProperty(Pid::FONT_STYLE, PropertyValue(style | static_cast<int>(FontStyle::Italic)), PropertyFlags::UNSTYLED);
+        bool hasSegno = false;
+        for (const MeasureBase* mb = score->first(); mb && !hasSegno; mb = mb->next()) {
+            for (const EngravingItem* e : mb->el()) {
+                hasSegno = hasSegno || (e->isMarker() && toMarker(e)->markerType() == MarkerType::SEGNO);
+            }
+        }
+        if (!hasSegno) {
+            Measure* measure = toLyrics(text)->chordRest()->measure();
+            Marker* segno = Factory::createMarker(measure);
+            segno->setTrack(0);
+            segno->setParent(measure);
+            segno->setMarkerType(MarkerType::SEGNO);
+            score->undoAddElement(segno);
+        }
+    }
     score->endCmd();
     m->startEditText(text);
     m->repaint();
     return true;
+}
+
+bool noqt::Document::startLyrics()
+{
+    return m->startLyricsIn(false);
 }
 
 bool noqt::Document::editTextAt(size_t page, double x, double y)
@@ -342,6 +378,11 @@ bool noqt::Document::insertText(const std::string& utf8)
         return false;
     }
     startCmd(m->score, "Edit text");
+    // typing replaces the selected part, as TextBase::edit does (e.g. a lyric gone back to with
+    // Backspace is all selected)
+    if (text->cursor()->hasSelection()) {
+        text->deleteSelectedText(m->editData);
+    }
     text->insertText(m->editData, String::fromUtf8(utf8.c_str()));
     m->score->endCmd();
     m->repaint();
@@ -692,6 +733,43 @@ Lyrics* navigateToLyricsVerse(Score* score, const LyricsAt& at, bool up)
     return target;
 }
 
+//! Return, as on a typewriter: the next verse, at the first note of this one's lyrics in
+//! this voice (the first chord there, if they have none)
+Lyrics* navigateToNextVerseStart(Score* score, const LyricsAt& at)
+{
+    LyricsStyle st = at.st;
+    ChordRest* first = nullptr;
+    ChordRest* firstChord = nullptr;
+    for (Segment* s = score->firstSegment(SegmentType::ChordRest); s && !first; s = s->next1(SegmentType::ChordRest)) {
+        EngravingItem* e = s->element(st.track);
+        if (!e || !e->isChord()) {
+            continue;
+        }
+        ChordRest* cr = toChordRest(e);
+        if (!firstChord) {
+            firstChord = cr;
+        }
+        if (cr->lyrics(st.verse, st.placement)) {
+            first = cr;
+        }
+    }
+    if (!first) {
+        first = firstChord;
+    }
+    if (!first) {
+        return nullptr;
+    }
+    ++st.verse;
+    Lyrics* target = first->lyrics(st.verse, st.placement);
+    if (!target) {
+        target = st.create(first, LyricsSyllabic::SINGLE, true);
+        startCmd(score, "Add lyrics verse");
+        score->undoAddElement(target);
+        score->endCmd();
+    }
+    return target;
+}
+
 //! NotationInteraction::addLyricsVerse (from ScoreView::lyricsReturn)
 Lyrics* addLyricsVerse(Score* score, const LyricsAt& at)
 {
@@ -894,6 +972,9 @@ bool noqt::Document::lyricsMove(LyricsMove move)
         target = addLyricsVerse(score, at);
         selectAll = false;
         break;
+    case LyricsMove::NextVerse:
+        target = navigateToNextVerseStart(score, at);
+        break;
     }
     score->setLayoutAll();
     score->update();
@@ -907,9 +988,26 @@ bool noqt::Document::lyricsMove(LyricsMove move)
         return false;
     }
     m->startEditText(target);
-    if (selectAll) {
+    // a new syllable of a line in its own bold/italics (e.g. the D.S. words) is typed in them too
+    const bool sameLine = move != LyricsMove::VerseUp && move != LyricsMove::VerseDown && move != LyricsMove::AddVerse
+                          && move != LyricsMove::NextVerse;
+    if (sameLine && target->xmlText().isEmpty() && at.st.fontFlags == PropertyFlags::UNSTYLED) {
+        const int style = static_cast<int>(at.st.fontStyle);
+        target->cursor()->setFormat(FormatId::Bold, (style & static_cast<int>(FontStyle::Bold)) != 0);
+        target->cursor()->setFormat(FormatId::Italic, (style & static_cast<int>(FontStyle::Italic)) != 0);
+        target->cursor()->setFormat(FormatId::Underline, (style & static_cast<int>(FontStyle::Underline)) != 0);
+    }
+    // (not a verse number just put in a new lyric: typing goes after it)
+    if (selectAll && m->verseNumber.empty()) {
         target->selectAll(target->cursor());
     }
     m->repaint();
     return true;
+}
+
+bool noqt::Document::startDSWords()
+{
+    // a lyric for the words sung after the D.S., as hymnals print them: in italics, starting
+    // with "D.S." (Convert to Slides finds them so), with a segno where they begin
+    return m->startLyricsIn(true);
 }

@@ -927,6 +927,7 @@ void SystemLayout::layoutLyrics(const ElementsToLayout& elements, LayoutContext&
     Fraction etick = system->measures().back()->endTick();
 
     // must run before dashes and melisma lines are laid out, since they attach to the lyrics
+    LyricsLayout::applyCrowdedFont(system, ctx);
     LyricsLayout::justifyWords(system, ctx);
 
     for (Spanner* sp : elements.partialLyricsLines) {
@@ -2082,6 +2083,7 @@ void SystemLayout::restoreOldSystemLayout(System* system, LayoutContext& ctx)
     // and this system isn't laid out again: reflow its words again, or the first words of
     // the next system after an edit lose their reflow until the next full layout.
     // (Only the reflow: the rest of layoutLyrics() isn't needed and must not run twice.)
+    LyricsLayout::applyCrowdedFont(system, ctx);
     LyricsLayout::justifyWords(system, ctx);
 }
 
