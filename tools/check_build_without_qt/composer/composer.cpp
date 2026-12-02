@@ -33,11 +33,14 @@
 
 #include <wx/wx.h>
 #include <wx/artprov.h>
+#include <wx/image.h>
 #include <wx/fileconf.h>
 #include <wx/filename.h>
 #include <wx/numdlg.h>
 #include <wx/stdpaths.h>
 #include <wx/aui/aui.h>
+#include <wx/colordlg.h>
+#include <wx/slider.h>
 #include <wx/textdlg.h>
 #include <wx/timer.h>
 
@@ -57,7 +60,9 @@
 #include "slidesdialog.h"
 #include "splitmeasuresdialog.h"
 #include "styledialog.h"
+#include "palettepanel.h"
 #include "propertiespanel.h"
+#include "toolbaricons.h"
 #include "scorepropertiesdialog.h"
 #include "shortcuts.h"
 
@@ -95,6 +100,12 @@ enum {
 
 // Selection outline (MuseScore's voice 1 blue)
 const wxColour SELECTION_COLOUR(0, 101, 191);
+// The squares to drag on a selected slur, tie, stem or beam (pixels); a press this
+// near one takes it
+const int HANDLE_SIZE = 8;
+const int HANDLE_REACH = 6;
+// The mouse moves this far (pixels) before a press on a slur, tie, stem or beam drags it
+const int DRAG_THRESHOLD = 3;
 // Note input cursor, per voice (MuseScore's voice colours)
 const wxColour VOICE_COLOURS[4] = { wxColour(0, 101, 191), wxColour(0, 127, 0), wxColour(197, 63, 0), wxColour(195, 25, 137) };
 
@@ -104,7 +115,9 @@ const wxColour PLAY_CURSOR_COLOUR(51, 153, 255);
 const wxString APP_NAME = wxT("Composer");
 
 // --colors 256: treat the screen as a 256-colour (palette) display
+}
 bool g_forcePaletteMode = false;
+namespace {
 
 wxString defaultScoresDir()
 {
@@ -499,9 +512,32 @@ private:
             }
         }
 
+        // Handles of a selected slur, tie, stem or beam: squares, the current one filled
+        for (const noqt::Document::Handle& h : m_doc->handles()) {
+            if (h.page < m_pageRects.size()) {
+                const wxRect& page = m_pageRects[h.page];
+                const int size = HANDLE_SIZE;
+                dc.SetPen(wxPen(SELECTION_COLOUR, 1));
+                dc.SetBrush(h.current ? wxBrush(SELECTION_COLOUR) : *wxWHITE_BRUSH);
+                dc.DrawRectangle(page.x + static_cast<int>(h.x * s) - size / 2, page.y + static_cast<int>(h.y * s) - size / 2, size, size);
+            }
+        }
+
         // Text editing: the cursor (as MuseScore draws it: a bar in the text's colour)
+        const std::vector<noqt::PageRect> selectedText = m_doc->textSelectionRects();
+        for (const noqt::PageRect& r : selectedText) {
+            if (r.page < m_pageRects.size()) {
+                const wxRect& page = m_pageRects[r.page];
+                dc.SetLogicalFunction(wxINVERT);
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.SetBrush(*wxBLACK_BRUSH);
+                dc.DrawRectangle(page.x + static_cast<int>(r.x * s), page.y + static_cast<int>(r.y * s),
+                                 std::max(1, static_cast<int>(r.width * s + 0.5)), std::max(1, static_cast<int>(r.height * s + 0.5)));
+                dc.SetLogicalFunction(wxCOPY);
+            }
+        }
         noqt::PageRect caret;
-        if (m_doc->textCursorRect(caret) && caret.page < m_pageRects.size()) {
+        if (selectedText.empty() && m_doc->textCursorRect(caret) && caret.page < m_pageRects.size()) {
             const wxRect& page = m_pageRects[caret.page];
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(SELECTION_COLOUR));
@@ -531,6 +567,34 @@ private:
     }
 
 public:
+    //! A handle was dragged: the score changed
+    std::function<void()> onEdited;
+    //! A right click (client position), after selecting what is there
+    std::function<void(const wxPoint&)> onContextMenu;
+    //! The wheel was turned over another window; that many lines down
+    std::function<bool(wxWindow* under, int steps)> onWheelElsewhere;
+
+    //! The page at a screen position, and where on it (engraving units)
+    bool pagePositionAt(const wxPoint& screen, size_t& page, double& px, double& py) const
+    {
+        const wxPoint client = ScreenToClient(screen);
+        if (!wxRect(GetClientSize()).Contains(client)) {
+            return false;
+        }
+        int x, y;
+        CalcUnscrolledPosition(client.x, client.y, &x, &y);
+        for (size_t i = 0; i < m_pageRects.size(); ++i) {
+            const wxRect& r = m_pageRects[i];
+            if (r.Contains(x, y)) {
+                page = i;
+                px = (x - r.x) / pixelsPerUnit();
+                py = (y - r.y) / pixelsPerUnit();
+                return true;
+            }
+        }
+        return false;
+    }
+
     //! Scrolls so that a rectangle on a page (engraving units) is visible
     void showRect(const noqt::PageRect& rect)
     {
@@ -572,6 +636,33 @@ private:
         if (!m_doc) {
             return;
         }
+        m_draggingText = false;
+        if (m_doc->isEditingText()) {
+            size_t page;
+            double px, py;
+            if (pagePositionAt(ClientToScreen(event.GetPosition()), page, px, py) && m_doc->textClick(page, px, py, event.ShiftDown())) {
+                m_draggingText = true;
+                CaptureMouse();
+                Refresh();
+                notify();
+                return;
+            }
+        }
+        m_handlePress = NO_PRESS;
+        if (m_doc->isDraggingHandle()) {
+            return;
+        }
+        size_t pressPage;
+        double pressX, pressY;
+        const bool onPage = pagePositionAt(ClientToScreen(event.GetPosition()), pressPage, pressX, pressY);
+        if (onPage && !event.ShiftDown() && !event.ControlDown()) {
+            const int handle = m_doc->handleAt(pressPage, pressX, pressY, HANDLE_REACH / pixelsPerUnit());
+            if (handle >= 0) {
+                pressHandle(handle, event.GetPosition(), pressPage, pressX, pressY);
+                Refresh();
+                return;
+            }
+        }
         int x, y;
         CalcUnscrolledPosition(event.GetX(), event.GetY(), &x, &y);
         bool selected = false;
@@ -587,6 +678,10 @@ private:
         }
         if (!selected && !event.ShiftDown() && !event.ControlDown()) {
             m_doc->clearSelection();
+        }
+        // the slur, tie, stem or beam just clicked can be dragged at once
+        if (selected && onPage && !event.ShiftDown() && !event.ControlDown() && !m_doc->handles().empty()) {
+            pressHandle(-1, event.GetPosition(), pressPage, pressX, pressY);
         }
         Refresh();
         notify();
@@ -622,11 +717,155 @@ private:
         event.Skip();
     }
 
-    //! A double click on a lyric edits it, as in MuseScore
+    //! Dragging in the edited text selects
+    void OnMotion(wxMouseEvent& event)
+    {
+        if (m_handlePress != NO_PRESS && m_doc && event.LeftIsDown()) {
+            dragHandleTo(event.GetPosition());
+            return;
+        }
+        // over a handle: a cross to show it can be dragged
+        size_t hoverPage;
+        double hx, hy;
+        const bool overHandle = m_doc && !event.LeftIsDown() && pagePositionAt(ClientToScreen(event.GetPosition()), hoverPage, hx, hy)
+                                && m_doc->handleAt(hoverPage, hx, hy, HANDLE_REACH / pixelsPerUnit()) >= 0;
+        if (overHandle != m_overHandle) {
+            m_overHandle = overHandle;
+            SetCursor(overHandle ? wxCursor(wxCURSOR_SIZING) : wxNullCursor);
+        }
+        size_t page;
+        double x, y;
+        if (m_draggingText && event.LeftIsDown() && m_doc
+            && pagePositionAt(ClientToScreen(event.GetPosition()), page, x, y)) {
+            m_doc->textDrag(page, x, y);
+            Refresh();
+        }
+        event.Skip();
+    }
+
+    void OnLeftUp(wxMouseEvent& event)
+    {
+        m_draggingText = false;
+        endHandlePress();
+        if (HasCapture()) {
+            ReleaseMouse();
+        }
+        event.Skip();
+    }
+
+    void OnCaptureLost(wxMouseCaptureLostEvent&)
+    {
+        m_draggingText = false;
+        endHandlePress();
+    }
+
+    //! A right click: what is there is selected (unless it is in the selection, which
+    //! stays: e.g. a range to act on), then the menu for it
+    void OnRightDown(wxMouseEvent& event)
+    {
+        SetFocus();
+        if (!m_doc || m_handlePress != NO_PRESS || m_doc->isDraggingHandle()) {
+            return;
+        }
+        size_t page;
+        double x, y;
+        if (!m_doc->isEditingText() && pagePositionAt(ClientToScreen(event.GetPosition()), page, x, y) && !inSelection(page, x, y)) {
+            if (!m_doc->selectAt(page, x, y)) {
+                m_doc->clearSelection();
+            }
+            Refresh();
+            notify();
+        }
+        if (onContextMenu) {
+            onContextMenu(event.GetPosition());
+        }
+    }
+
+    //! A page position on something selected (or in a selected range)
+    bool inSelection(size_t page, double x, double y) const
+    {
+        const double reach = HANDLE_REACH / pixelsPerUnit();
+        for (const noqt::PageRect& r : m_doc->isRangeSelection() ? m_doc->rangeRects() : m_doc->selectionRects()) {
+            if (r.page == page && x >= r.x - reach && x <= r.x + r.width + reach && y >= r.y - reach && y <= r.y + r.height + reach) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // --- Dragging a handle (or a slur, tie, stem or beam itself) ---
+
+    //! A press on a handle (-1: on the element): dragging starts once the mouse moves
+    void pressHandle(int handle, const wxPoint& at, size_t page, double x, double y)
+    {
+        m_handlePress = handle;
+        m_pressPoint = at;
+        m_pressPage = page;
+        m_pressX = x;
+        m_pressY = y;
+        if (!HasCapture()) {
+            CaptureMouse();
+        }
+    }
+
+    void dragHandleTo(const wxPoint& at)
+    {
+        if (!m_doc->isDraggingHandle()) {
+            if (std::abs(at.x - m_pressPoint.x) < DRAG_THRESHOLD && std::abs(at.y - m_pressPoint.y) < DRAG_THRESHOLD) {
+                return;
+            }
+            if (!m_doc->startHandleDrag(m_pressPage, m_pressX, m_pressY, m_handlePress)) {
+                m_handlePress = NO_PRESS;
+                return;
+            }
+        }
+        // on the page where it started, even outside it
+        if (m_pressPage < m_pageRects.size()) {
+            int x, y;
+            CalcUnscrolledPosition(at.x, at.y, &x, &y);
+            const wxRect& r = m_pageRects[m_pressPage];
+            const double s = pixelsPerUnit();
+            m_doc->dragHandle(m_pressPage, (x - r.x) / s, (y - r.y) / s);
+            documentChanged();
+            Update();
+        }
+    }
+
+    void endHandlePress()
+    {
+        if (m_handlePress == NO_PRESS) {
+            return;
+        }
+        m_handlePress = NO_PRESS;
+        if (HasCapture()) {
+            ReleaseMouse();
+        }
+        if (m_doc && m_doc->isDraggingHandle()) {
+            m_doc->endHandleDrag();
+            documentChanged();
+            if (onEdited) {
+                onEdited();
+            }
+        }
+        Refresh();
+    }
+
+    //! A double click on a text edits it, as in MuseScore; in the edited text it
+    //! selects a word
     void OnLeftDClick(wxMouseEvent& event)
     {
         if (!m_doc) {
             return;
+        }
+        if (m_doc->isEditingText()) {
+            size_t page;
+            double px, py;
+            if (pagePositionAt(ClientToScreen(event.GetPosition()), page, px, py) && m_doc->textClick(page, px, py, false)) {
+                m_doc->textSelectWord();
+                Refresh();
+                notify();
+                return;
+            }
         }
         int x, y;
         CalcUnscrolledPosition(event.GetX(), event.GetY(), &x, &y);
@@ -657,6 +896,16 @@ private:
 
     void OnMouseWheel(wxMouseEvent& event)
     {
+#ifdef __WXMSW__
+        // Windows sends the wheel here, where the focus is, wherever the mouse is
+        wxWindow* under = wxFindWindowAtPoint(wxGetMousePosition());
+        if (under && under != this && onWheelElsewhere) {
+            const int delta = event.GetWheelDelta() > 0 ? event.GetWheelDelta() : 120;
+            if (onWheelElsewhere(under, -event.GetWheelRotation() * event.GetLinesPerAction() / delta)) {
+                return;
+            }
+        }
+#endif
         if (!event.ControlDown()) {
             event.Skip();
             return;
@@ -693,6 +942,14 @@ private:
     Fit m_fit = Fit::Width;
     int m_screenDpi = 96;
     bool m_notifyOnIdle = false;
+    bool m_draggingText = false;
+    static const int NO_PRESS = -2;
+    int m_handlePress = NO_PRESS;   // the handle pressed (-1: the element itself); NO_PRESS: none
+    wxPoint m_pressPoint;
+    size_t m_pressPage = 0;
+    double m_pressX = 0.0;
+    double m_pressY = 0.0;
+    bool m_overHandle = false;
     bool m_paletteMode = false; // pages rendered for a 256-colour display
     std::vector<wxRect> m_pageRects; // virtual (unscrolled) pixel positions
     std::vector<wxBitmap> m_cache;   // rendered pages at m_zoom
@@ -719,6 +976,10 @@ BEGIN_EVENT_TABLE(ScoreCanvas, wxScrolledWindow)
     EVT_IDLE(ScoreCanvas::OnIdle)
     EVT_LEFT_DOWN(ScoreCanvas::OnLeftDown)
     EVT_LEFT_DCLICK(ScoreCanvas::OnLeftDClick)
+    EVT_RIGHT_DOWN(ScoreCanvas::OnRightDown)
+    EVT_LEFT_UP(ScoreCanvas::OnLeftUp)
+    EVT_MOTION(ScoreCanvas::OnMotion)
+    EVT_MOUSE_CAPTURE_LOST(ScoreCanvas::OnCaptureLost)
     EVT_KEY_DOWN(ScoreCanvas::OnKeyDown)
     EVT_CHAR(ScoreCanvas::OnChar)
 END_EVENT_TABLE()
@@ -729,6 +990,22 @@ namespace {
 // Every action gets a menu/tool id in this range
 const int PROPERTIES_WIDTH = 330;
 const int STRIP_WIDTH = 18;
+const int ID_POSITION = wxID_HIGHEST + 2000;
+const int ID_TEMPO = wxID_HIGHEST + 2001;
+const int ID_VOLUME = wxID_HIGHEST + 2002;
+const int ID_TEXT_STYLE = wxID_HIGHEST + 2003;
+const int ID_FONT = wxID_HIGHEST + 2004;
+const int ID_FONT_SIZE = wxID_HIGHEST + 2005;
+const int ID_PLAYER_TIMER = wxID_HIGHEST + 2006;
+const int POSITION_STEPS = 1000;
+#ifdef __WXMSW__
+const int SLIDER_HEIGHT = 22;
+#else
+const int SLIDER_HEIGHT = -1;
+#endif
+const int PLAYER_ROW = -1; // at the bottom
+const double TEXT_SIZES[] = { 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 48, 60, 72 };
+const int TOOLBAR_GAP = 12; // between toolbars, for the gripper
 const int ID_ACTION_FIRST = wxID_HIGHEST + 1000;
 const int ID_ACTION_LAST = wxID_HIGHEST + 1999;
 
@@ -772,92 +1049,116 @@ const uint32_t FLAT = 0xF388;
 const uint32_t FLAT_DOUBLE = 0xF389;
 const uint32_t SHARP_DOUBLE = 0xF38A;
 const uint32_t VOICE_1 = 0xF391;        // VOICE_2-4 follow
+const uint32_t ZOOM_OUT = 0xEF16;
+const uint32_t ZOOM_IN = 0xEF18;
+const uint32_t PLAY = 0xEF1D;
+const uint32_t STOP = 0xEF1E;
+const uint32_t LOOP = 0xEF1F;
+const uint32_t METRONOME = 0xEF20;
+const uint32_t TEXT_ALIGN_LEFT = 0xEF3D;
+const uint32_t TEXT_ALIGN_CENTER = 0xEF3E;
+const uint32_t TEXT_ALIGN_RIGHT = 0xEF3F;
+const uint32_t TEXT_UNDERLINE = 0xEF41;
+const uint32_t TEXT_BOLD = 0xEF42;
+const uint32_t TEXT_STRIKE = 0xF424;
+const uint32_t TEXT_SUBSCRIPT = 0xEF4C;
+const uint32_t TEXT_SUPERSCRIPT = 0xEF4D;
+const uint32_t COUNT_IN = 0xF3B1;
+const uint32_t PAUSE = 0xF3C9;
+const uint32_t TUNING_FORK = 0xEF21;
+const uint32_t REWIND = 0xEF26;
+const uint32_t ARROW_DOWN = 0xEF36;
+const uint32_t ARROW_UP = 0xEF37;
+const uint32_t TEXT_ITALIC = 0xEF40;
+const uint32_t FRAME_SQUARE = 0xEF49;
+const uint32_t AUDIO = 0xEF4E;
+const uint32_t EYE_OPEN = 0xEF53;
+const uint32_t EYE_CLOSED = 0xEF54;
+const uint32_t SETTINGS_COG = 0xEF55;
+const uint32_t SPACER = 0xEF6B;
+const uint32_t VERTICAL_FRAME = 0xEF6C;
+const uint32_t AUTO_TEXT = 0xF329;
+const uint32_t BEAM_NONE = 0xF33A;
+const uint32_t ORIENTATION_PORTRAIT = 0xF350;
+const uint32_t PAGE = 0xF3A5;
+const uint32_t INSERT_ONE_MEASURE = 0xF432;
 }
-
-// Icons are drawn at this size (the icon font's design size) in a square bitmap
-const int ICON_PIXELS = 16;
-const int ICON_BOX = 20;
 
 const long TOOLBAR_STYLE = wxTB_HORIZONTAL | wxTB_FLAT | wxTB_NODIVIDER | wxTB_NOALIGN;
 
-//! A toolbar icon, and its disabled form, from a glyph of the icon font.
-//! Windows (wx 2.8 on Windows 2000 has no alpha in toolbars): drawn on the button
-//! face colour, with a mask; the disabled form is embossed, as classic Windows
-//! greys out icons. Elsewhere: alpha.
-void makeIcon(uint32_t code, const wxColour& colour, bool paletteMode, wxBitmap& normal, wxBitmap& disabled)
-{
-    static const wxString fontPath = fromUtf8(noqt::resourcePath("src/framework/ui/data/MusescoreIcon.ttf"));
-    std::vector<uint8_t> coverage;
-    noqt::renderGlyph(toUtf8(fontPath), code, ICON_PIXELS, ICON_BOX, coverage); // missing: an empty icon
-    if (paletteMode) {
-        // no anti-aliasing: blended colours aren't in a 256-colour palette
-        for (uint8_t& c : coverage) {
-            c = c >= 128 ? 255 : 0;
-        }
-    }
-    auto at = [&coverage](int x, int y) -> int {
-        return x < 0 || y < 0 || x >= ICON_BOX || y >= ICON_BOX ? 0 : coverage[static_cast<size_t>(y * ICON_BOX + x)];
-    };
-
-#ifdef __WXMSW__
-    const wxColour face = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
-    const unsigned char MASK_R = 255, MASK_G = 0, MASK_B = 255;
-    // layers: (colour, dx, dy, threshold): painted in order over the button face
-    struct Layer {
-        wxColour colour;
-        int dx, dy;
-        bool solid;
-    };
-    auto paint = [&](const std::vector<Layer>& layers) {
-        wxImage img(ICON_BOX, ICON_BOX, false);
-        for (int y = 0; y < ICON_BOX; ++y) {
-            for (int x = 0; x < ICON_BOX; ++x) {
-                double r = face.Red(), g = face.Green(), b = face.Blue();
-                bool ink = false;
-                for (const Layer& l : layers) {
-                    int a = at(x - l.dx, y - l.dy);
-                    if (l.solid) {
-                        a = a >= 96 ? 255 : 0;
-                    }
-                    if (a == 0) {
-                        continue;
-                    }
-                    ink = true;
-                    const double t = a / 255.0;
-                    r = r * (1 - t) + l.colour.Red() * t;
-                    g = g * (1 - t) + l.colour.Green() * t;
-                    b = b * (1 - t) + l.colour.Blue() * t;
-                }
-                if (ink) {
-                    img.SetRGB(x, y, static_cast<unsigned char>(r + 0.5), static_cast<unsigned char>(g + 0.5),
-                               static_cast<unsigned char>(b + 0.5));
-                } else {
-                    img.SetRGB(x, y, MASK_R, MASK_G, MASK_B);
-                }
-            }
-        }
-        img.SetMaskColour(MASK_R, MASK_G, MASK_B);
-        return wxBitmap(img);
-    };
-    normal = paint({ { colour, 0, 0, false } });
-    disabled = paint({ { wxSystemSettings::GetColour(wxSYS_COLOUR_3DHIGHLIGHT), 1, 1, true },
-                       { wxSystemSettings::GetColour(wxSYS_COLOUR_3DSHADOW), 0, 0, true } });
-#else
-    auto paint = [&](const wxColour& c, double opacity) {
-        wxImage img(ICON_BOX, ICON_BOX, false);
-        img.InitAlpha();
-        for (int y = 0; y < ICON_BOX; ++y) {
-            for (int x = 0; x < ICON_BOX; ++x) {
-                img.SetRGB(x, y, c.Red(), c.Green(), c.Blue());
-                img.SetAlpha(x, y, static_cast<unsigned char>(at(x, y) * opacity + 0.5));
-            }
-        }
-        return wxBitmap(img);
-    };
-    normal = paint(colour, 1.0);
-    disabled = paint(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT), 0.6);
-#endif
 }
+
+namespace {
+//! A folded panel: a narrow strip with its name; a click opens it again
+class PaneStrip : public wxPanel
+{
+public:
+    PaneStrip(wxWindow* parent, const wxString& label, std::function<void()> onClick)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(STRIP_WIDTH, 100)), m_label(label), m_onClick(std::move(onClick))
+    {
+        SetToolTip(wxT("Show the ") + label.Lower() + wxT(" panel"));
+        SetCursor(wxCursor(wxCURSOR_HAND));
+        Connect(wxEVT_PAINT, wxPaintEventHandler(PaneStrip::OnPaint));
+        Connect(wxEVT_LEFT_UP, wxMouseEventHandler(PaneStrip::OnClick));
+        Connect(wxEVT_SIZE, wxSizeEventHandler(PaneStrip::OnSize));
+    }
+
+    bool AcceptsFocus() const override { return false; }
+    bool onRight = false;
+
+private:
+    void OnPaint(wxPaintEvent&)
+    {
+        wxPaintDC dc(this);
+        const wxColour ink = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+        dc.SetPen(wxPen(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW)));
+        dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE)));
+        dc.DrawRectangle(GetClientSize());
+        dc.SetPen(wxPen(ink));
+        dc.SetBrush(wxBrush(ink));
+        const int x = STRIP_WIDTH / 2, y = 12;
+        wxPoint t[3] = { wxPoint(onRight ? x + 2 : x - 2, y - 4), wxPoint(onRight ? x + 2 : x - 2, y + 4), wxPoint(onRight ? x - 2 : x + 2, y) };
+        dc.DrawPolygon(3, t);
+        // (rotated text wants a TrueType font)
+        wxFont font(8, wxFONTFAMILY_SWISS, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+        dc.SetFont(font);
+        dc.SetTextForeground(ink);
+        int w, h;
+        dc.GetTextExtent(m_label, &w, &h);
+        dc.DrawRotatedText(m_label, (STRIP_WIDTH + h) / 2, 24, -90);
+    }
+
+    void OnClick(wxMouseEvent&) { m_onClick(); }
+    void OnSize(wxSizeEvent& event)
+    {
+        Refresh();
+        event.Skip();
+    }
+
+    wxString m_label;
+    std::function<void()> m_onClick;
+};
+}
+
+//! A picture in the middle of a box x box one (transparent around it)
+static wxBitmap centred(const wxBitmap& bitmap, int box)
+{
+    if (!bitmap.IsOk() || (bitmap.GetWidth() >= box && bitmap.GetHeight() >= box)) {
+        return bitmap;
+    }
+    wxImage picture = bitmap.ConvertToImage();
+    if (picture.HasAlpha()) {
+        picture.ConvertAlphaToMask();
+    }
+    const unsigned char KEY[3] = { 255, 0, 255 }; // the transparent colour
+    if (picture.HasMask()) {
+        picture.Replace(picture.GetMaskRed(), picture.GetMaskGreen(), picture.GetMaskBlue(), KEY[0], KEY[1], KEY[2]);
+    }
+    wxImage boxed(box, box);
+    boxed.SetRGB(wxRect(0, 0, box, box), KEY[0], KEY[1], KEY[2]);
+    boxed.Paste(picture, (box - picture.GetWidth()) / 2, (box - picture.GetHeight()) / 2);
+    boxed.SetMaskColour(KEY[0], KEY[1], KEY[2]);
+    return wxBitmap(boxed);
 }
 
 class MainFrame : public wxFrame
@@ -866,18 +1167,26 @@ public:
     MainFrame()
         : wxFrame(NULL, wxID_ANY, APP_NAME, wxDefaultPosition, wxSize(900, 1000))
     {
-        wxString foldedProperties;
+        wxString foldedProperties, openPalettes;
         m_lastDir = defaultScoresDir();
         m_playTimer.SetOwner(this, ID_PLAY_TIMER);
+        m_playerTimer.SetOwner(this, ID_PLAYER_TIMER);
         {
             wxFileConfig settings(wxEmptyString, wxEmptyString, settingsFilePath(), wxEmptyString, wxCONFIG_USE_LOCAL_FILE);
             settings.Read(wxT("PlayWhileEditing"), &m_playWhileEditing, true);
             settings.Read(wxT("JustIntonation"), &m_justIntonation, true);
             settings.Read(wxT("AutoVerseNumbers"), &m_autoVerseNumbers, true);
+            settings.Read(wxT("LyricsShiftSpaceBack"), &m_shiftSpaceBack, true);
             settings.Read(wxT("ShowInvisible"), &m_showInvisible, true);
             readExportSettings(settings);
             settings.Read(wxT("WindowLayout"), &m_savedLayout, wxEmptyString);
             settings.Read(wxT("FoldedProperties"), &foldedProperties, wxEmptyString);
+            settings.Read(wxT("Metronome"), &m_metronome, false);
+            settings.Read(wxT("CountIn"), &m_countIn, false);
+            long volume = 100;
+            settings.Read(wxT("Volume"), &volume, volume);
+            m_volume = static_cast<int>(std::min(std::max(volume, 0L), 100L));
+            settings.Read(wxT("OpenPalettes"), &openPalettes, wxEmptyString);
             settings.Read(wxT("ShowFormatting"), &m_showFormatting, true);
             settings.Read(wxT("ShowFrames"), &m_showFrames, true);
         }
@@ -891,13 +1200,14 @@ public:
 
         buildMenus();
 
-        // Toolbars, one per row above the score (in the sizer, not the frame's
-        // own toolbar, so View > Toolbars can hide each)
+        // Toolbars: panes, so they can be moved, floated and hidden
         wxToolBar* tb = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, TOOLBAR_STYLE);
-        m_standardBar = tb;
+        // (as big as the other toolbars' buttons, or this one is lower than the rest of its row
+        // and its pictures sit higher)
+        tb->SetToolBitmapSize(wxSize(icons::BOX, icons::BOX));
         auto artTool = [this, tb](const char* id, const wxArtID& art) {
             const Action& a = action(id);
-            tb->AddTool(a.menuId, shortcuts::plainLabel(a.label), wxArtProvider::GetBitmap(art, wxART_TOOLBAR), wxNullBitmap,
+            tb->AddTool(a.menuId, shortcuts::plainLabel(a.label), centred(wxArtProvider::GetBitmap(art, wxART_TOOLBAR), icons::BOX), wxNullBitmap,
                         wxITEM_NORMAL, toolTip(a), helpText(a));
         };
         artTool("new", wxART_NEW);
@@ -922,15 +1232,39 @@ public:
         tb->AddControl(m_zoomCombo);
         tb->Realize();
 
-        m_noteInputBar = buildNoteInputBar();
+        m_bars.push_back(ToolBar("standard", wxT("Standard"), 0, tb));
+        buildToolBars();
 
         const int widths[] = { -1, 190, 80 };
         CreateStatusBar(3);
         SetStatusWidths(3, widths);
 
         m_canvas = new ScoreCanvas(this);
-        buildPropertiesPane();
+        buildSidePanes();
+        m_canvas->Connect(wxEVT_SET_FOCUS, wxFocusEventHandler(MainFrame::OnCanvasFocus), NULL, this);
         m_properties->setFoldedSections(foldedProperties);
+        m_palettes->setOpenSections(openPalettes);
+        m_palettes->onApply = [this](const std::string& id) { applyPalette(id); };
+        m_palettes->canDrop = [this](const wxPoint& screen) {
+            size_t page;
+            double x, y;
+            return m_doc && m_canvas->pagePositionAt(screen, page, x, y);
+        };
+        m_palettes->onDrop = [this](const std::string& id, const wxPoint& screen) { dropPalette(id, screen); };
+        m_palettes->toolTip = [this](const std::string& id) {
+            const Action& a = action("add-" + id);
+            return a.category == wxT("Add/Barlines") && a.label.Find(wxT("epeat")) == wxNOT_FOUND ? toolTip(a) + wxT(" barline") : toolTip(a);
+        };
+        m_palettes->onDone = [this]() { m_canvas->SetFocus(); };
+        m_canvas->onWheelElsewhere = [this](wxWindow* under, int steps) {
+            for (wxWindow* w = under; w; w = w->GetParent()) {
+                if (w == m_palettes) {
+                    m_palettes->scrollBy(steps);
+                    return true;
+                }
+            }
+            return false;
+        };
         m_properties->onChanged = [this]() {
             afterChange(true);
             showMessage();
@@ -941,6 +1275,8 @@ public:
         m_canvas->onShortcut = [this](const wxString& s) { return runShortcut(s); };
         m_canvas->onTextKey = [this](wxKeyEvent& e, bool isChar) { return textKey(e, isChar); };
         m_canvas->onSelectionChanged = [this]() { playSelection(); };
+        m_canvas->onEdited = [this]() { afterChange(true); };
+        m_canvas->onContextMenu = [this](const wxPoint& at) { showContextMenu(at); };
         updateStatus();
         m_canvas->SetFocus();
     }
@@ -967,6 +1303,7 @@ public:
         applyShown();
         m_path = path;
         m_lastDir = wxFileName(path).GetPath();
+        forgetPlayback();
         m_canvas->setDocument(m_doc.get());
         m_properties->setDocument(m_doc.get());
         updateTitle();
@@ -1028,6 +1365,19 @@ private:
         cmd("select-all", wxT("Edit"), wxT("Select &All"), wxT("Select the whole score"), wxT("Ctrl+A"), noqt::Command::SelectAll);
         cmd("repeat-selection", wxT("Edit"), wxT("R&epeat Selection"),
             wxT("Repeat the selection after itself (in note input: the last chord)"), wxT("R"), noqt::Command::RepeatSelection);
+        add("edit-text", wxT("Edit"), wxT("Edit Te&xt"), wxT("Edit the selected text or lyric"), wxT("F2"),
+            [this]() { editSelectedText(); },
+            [this]() {
+                const std::string kind = m_doc ? m_doc->selectionKind() : std::string();
+                return (kind == "Text" || kind == "Lyrics") && !m_doc->isEditingText();
+            });
+        add("finish-text", wxT("Edit"), wxT("&Finish Editing"), wxT("Stop editing the text"), wxT(""),
+            [this]() {
+                const size_t revision = m_doc->revision();
+                m_doc->endEditText();
+                afterChange(m_doc->revision() != revision);
+            },
+            [this]() { return m_doc && m_doc->isEditingText(); }, false);
         add("keyboard-shortcuts", wxT("Edit"), wxT("&Keyboard Shortcuts..."), wxT("Change the keyboard shortcuts"), wxT(""),
             [this]() { editShortcuts(); });
 
@@ -1044,14 +1394,33 @@ private:
             [this]() { toggleShown(m_showFormatting, wxT("ShowFormatting")); });
         add("show-frames", wxT("View/Show"), wxT("F&rames"), wxT("Show the outlines of frames"), wxT(""),
             [this]() { toggleShown(m_showFrames, wxT("ShowFrames")); });
+        add("palettes", wxT("View"), wxT("P&alettes"), wxT("Show or hide the palettes of notation to add"), wxT("F9"),
+            [this]() { showSide(m_palettesSide, !sideShown(m_palettesSide)); });
+        add("collapse-palettes", wxT("View"), wxT("Co&llapse Palettes"), wxT("Fold the palettes panel into a strip, or unfold it"),
+            wxT("Shift+F9"), [this]() { collapseSide(m_palettesSide, !collapsed(m_palettesSide)); },
+            [this]() { return sideShown(m_palettesSide); });
+        add("search-palettes", wxT("View"), wxT("&Search Palettes"), wxT("Type what to look for in the palettes"), wxT("Ctrl+F9"),
+            [this]() { searchPalettes(); });
         add("properties", wxT("View"), wxT("P&roperties"), wxT("Show or hide the properties of what is selected"), wxT("F8"),
-            [this]() { showProperties(!propertiesShown()); });
+            [this]() { showSide(m_propertiesSide, !sideShown(m_propertiesSide)); });
         add("collapse-properties", wxT("View"), wxT("&Collapse Properties"), wxT("Fold the properties panel into a strip, or unfold it"),
-            wxT("Shift+F8"), [this]() { collapseProperties(!collapsed()); }, [this]() { return propertiesShown(); });
-        add("toolbar-standard", wxT("View/Toolbars"), wxT("&Standard"), wxT("Show or hide the standard toolbar"), wxT(""),
-            [this]() { toggleBar(m_standardBar); });
-        add("toolbar-note-input", wxT("View/Toolbars"), wxT("&Note Input"), wxT("Show or hide the note input toolbar"), wxT(""),
-            [this]() { toggleBar(m_noteInputBar); });
+            wxT("Shift+F8"), [this]() { collapseSide(m_propertiesSide, !collapsed(m_propertiesSide)); },
+            [this]() { return sideShown(m_propertiesSide); });
+        static const struct {
+            const char* id;
+            const wxChar* label;
+        } BARS[] = { { "standard", wxT("&Standard") }, { "player", wxT("&Playback") }, { "text-format", wxT("Text &Format") }, { "view", wxT("&View") },
+                     { "note-input", wxT("&Note Input") }, { "note-tools", wxT("Note T&ools") }, { "text", wxT("&Text") },
+                     { "layout", wxT("&Layout") }, { "measures", wxT("&Measures") }, { "notation", wxT("Not&ation") } };
+        for (const auto& b : BARS) {
+            const std::string id = b.id;
+            add(("toolbar-" + id).c_str(), wxT("View/Toolbars"), b.label,
+                wxT("Show or hide the toolbar: ") + shortcuts::plainLabel(b.label), wxT(""), [this, id]() { toggleBar(id); });
+            action("toolbar-" + id).checked = [this, id]() {
+                const ToolBar* bar = toolBar(id);
+                return bar && m_aui.GetPane(bar->bar).IsShown();
+            };
+        }
         add("reset-window-layout", wxT("View/Toolbars"), wxT("&Reset Window Layout"),
             wxT("Put the toolbars and the properties panel back where they were at first"), wxT(""), [this]() { loadLayout(m_defaultLayout); });
 
@@ -1088,6 +1457,14 @@ private:
 
         cmd("note-input", wxT("Notes"), wxT("&Note Input"), wxT("Start or stop entering notes"), wxT("N"),
             noqt::Command::ToggleNoteInput);
+        add("follow-soprano", wxT("Notes"), wxT("Follow So&prano Rhythm"),
+            wxT("In note input, notes outside the soprano take its durations, ties and slurs: just type the pitches"), wxT(""),
+            [this]() {
+                m_followSoprano = !m_followSoprano;
+                if (m_doc) {
+                    m_doc->setFollowSoprano(m_followSoprano);
+                }
+            });
         cmd("pitch-up", wxT("Notes"), wxT("Pitch &Up"), wxT("Raise the selected notes a semitone"), wxT("Up"),
             noqt::Command::PitchUp);
         cmd("pitch-down", wxT("Notes"), wxT("Pitch &Down"), wxT("Lower the selected notes a semitone"), wxT("Down"),
@@ -1181,7 +1558,7 @@ private:
             const wxString label = fromUtf8(a.label);
             add(("add-" + id).c_str(), wxT("Add/") + fromUtf8(a.menu), label,
                 wxT("Add to the selection: ") + shortcuts::plainLabel(label), key == ADD_KEYS.end() ? wxString() : wxString(key->second),
-                [this, id]() { addNotation(id); }, [this, id]() { return m_doc && m_doc->canAdd(id); });
+                [this, id]() { addNotation(id); }, [this, id]() { return m_doc && m_doc->canAdd(id); }, a.inMenu);
             if (id == "time-cut") {
                 add("add-time-other", wxT("Add/Time Signature"), wxT("&Other..."), wxT("Add another time signature"), wxT(""),
                     [this]() { addOtherTimeSignature(); }, [this]() { return m_doc && m_doc->hasSelection(); });
@@ -1191,6 +1568,9 @@ private:
         add("auto-verse-numbers", wxT("Add"), wxT("Number &Verses Automatically"),
             wxT("New lyrics on the first note of the song start with the verse's number"), wxT(""),
             [this]() { toggleSetting(m_autoVerseNumbers, wxT("AutoVerseNumbers")); applyShown(); });
+        add("lyrics-shift-space-back", wxT("Add"), wxT("S&hift+Space Goes Back a Lyric"),
+            wxT("While typing lyrics, Shift+Space goes back to the previous note; when off, it goes on as Space does"), wxT(""),
+            [this]() { toggleSetting(m_shiftSpaceBack, wxT("LyricsShiftSpaceBack")); });
 
         cmd("append-measure", wxT("Measures"), wxT("&Append Measure"), wxT("Add a measure at the end of the score"), wxT("Ctrl+B"),
             noqt::Command::AppendMeasure);
@@ -1229,6 +1609,14 @@ private:
             wxT("Ctrl+Enter"), noqt::Command::PageBreak);
         cmd("toggle-visible", wxT("Format"), wxT("Show / &Hide"), wxT("Make the selection invisible in print, or visible again"),
             wxT("V"), noqt::Command::ToggleVisible);
+        add("reset-shapes", wxT("Format"), wxT("&Reset Shapes and Positions"),
+            wxT("Put the selected slurs, ties, stems, beams... back where the layout puts them"), wxT("Ctrl+R"),
+            [this]() {
+                const size_t revision = m_doc->revision();
+                m_doc->resetShapes();
+                afterChange(m_doc->revision() != revision);
+            },
+            [this]() { return m_doc && m_doc->canResetShapes(); });
         cmd("mark-chorus-start", wxT("Format"), wxT("Mark &Chorus Start"),
             wxT("The chorus starts at the selected note or rest"), wxT(""), noqt::Command::MarkChorusStart);
         add("convert-to-slides", wxT("Format"), wxT("Convert to Sl&ides..."),
@@ -1238,14 +1626,64 @@ private:
             noqt::Command::FillTitleFrame);
 
         add("play", wxT("Play"), wxT("&Play / Stop"), wxT("Play from the selection (or the start), or stop playing"), wxT("Space"),
-            [this]() { togglePlay(false); }, hasScore);
+            [this]() { togglePlay(); }, hasScore);
         add("play-from-start", wxT("Play"), wxT("Play from the &Start"), wxT("Play the score from the beginning"), wxT("Ctrl+Space"),
-            [this]() { stopPlaying(); togglePlay(true); }, hasScore);
+            [this]() { preparePlayback(); startPlaying(0.0, true); }, hasScore);
+        add("pause", wxT("Play"), wxT("P&ause"), wxT("Pause, or go on playing"), wxT("Shift+Space"), [this]() { pause(); },
+            [this]() { return m_doc && (m_playing || m_paused); });
+        add("stop", wxT("Play"), wxT("S&top"), wxT("Stop playing"), wxT(""), [this]() { stopPlaying(); },
+            [this]() { return m_doc && (m_playing || m_paused); });
+        add("loop", wxT("Play"), wxT("&Loop"), wxT("Play over and over: the selected measures, or the score"), wxT(""),
+            [this]() { m_loop = !m_loop; replay(); });
+        add("metronome", wxT("Play"), wxT("&Metronome"), wxT("Click on the beats"), wxT(""),
+            [this]() { toggleSetting(m_metronome, wxT("Metronome")); replay(); });
+        add("count-in", wxT("Play"), wxT("&Count-In"), wxT("Click a measure before playing"), wxT(""),
+            [this]() { toggleSetting(m_countIn, wxT("CountIn")); });
         add("play-while-editing", wxT("Play"), wxT("Play Notes While &Editing"),
             wxT("Sound the notes entered, selected or changed"), wxT(""), [this]() { toggleSetting(m_playWhileEditing, wxT("PlayWhileEditing")); });
         add("just-intonation", wxT("Play"), wxT("&Just Intonation"),
             wxT("Tune each chord pure, as singers do, instead of in equal temperament"), wxT(""),
             [this]() { toggleSetting(m_justIntonation, wxT("JustIntonation")); });
+
+        using TT = noqt::Document::TextToggle;
+        const struct {
+            const char* id;
+            const wxChar* label;
+            const wxChar* help;
+            TT toggle;
+            bool noqt::TextFormat::* shown;
+        } formats[] = {
+            { "text-bold", wxT("&Bold"), wxT("Bold (Ctrl+B while editing a text)"), TT::Bold, &noqt::TextFormat::bold },
+            { "text-italic", wxT("&Italic"), wxT("Italic (Ctrl+I while editing a text)"), TT::Italic, &noqt::TextFormat::italic },
+            { "text-underline", wxT("&Underline"), wxT("Underline (Ctrl+U while editing a text)"), TT::Underline,
+              &noqt::TextFormat::underline },
+            { "text-strike", wxT("Stri&kethrough"), wxT("Strike through"), TT::Strike, &noqt::TextFormat::strike },
+            { "text-subscript", wxT("Su&bscript"), wxT("Subscript"), TT::Subscript, &noqt::TextFormat::subscript },
+            { "text-superscript", wxT("Su&perscript"), wxT("Superscript"), TT::Superscript, &noqt::TextFormat::superscript },
+            { "text-frame", wxT("&Frame"), wxT("A frame around the text"), TT::Frame, &noqt::TextFormat::frame },
+        };
+        auto hasText = [this]() { return m_textFormat.available; };
+        for (const auto& t : formats) {
+            const TT toggle = t.toggle;
+            bool noqt::TextFormat::* shown = t.shown;
+            add(t.id, wxT("Format/Text"), t.label, t.help, wxT(""),
+                [this, toggle]() { formatText([toggle](noqt::Document& d) { d.toggleTextFormat(toggle); }); }, hasText);
+            action(t.id).checked = [this, shown]() { return m_textFormat.*shown; };
+        }
+        static const wxChar* const ALIGNS[] = { wxT("Align &Left"), wxT("&Center"), wxT("Align &Right") };
+        static const char* const ALIGN_IDS[] = { "text-align-left", "text-align-center", "text-align-right" };
+        for (int i = 0; i < 3; ++i) {
+            add(ALIGN_IDS[i], wxT("Format/Text"), ALIGNS[i], shortcuts::plainLabel(ALIGNS[i]), wxT(""),
+                [this, i]() { formatText([i](noqt::Document& d) { d.setTextAlign(i); }); }, hasText);
+            action(ALIGN_IDS[i]).checked = [this, i]() { return m_textFormat.align == i; };
+        }
+        add("text-larger", wxT("Format/Text"), wxT("&Grow"), wxT("The next larger font size"), wxT(""), [this]() { stepTextSize(+1); },
+            [this]() { return m_textFormat.size > 0.0; });
+        add("text-smaller", wxT("Format/Text"), wxT("&Shrink"), wxT("The next smaller font size"), wxT(""), [this]() { stepTextSize(-1); },
+            [this]() { return m_textFormat.size > 0.0; });
+        add("text-color", wxT("Format/Text"), wxT("C&olor..."), wxT("The color of the whole text"), wxT(""), [this]() { chooseTextColor(); }, hasText);
+        add("text-clear", wxT("Format/Text"), wxT("Cl&ear Formatting"), wxT("The text style's own look again"), wxT(""),
+            [this]() { formatText([](noqt::Document& d) { d.clearTextFormat(); }); }, hasText);
 
         add("about", wxT("Help"), wxT("&About ") + APP_NAME, wxT("About ") + APP_NAME, wxT(""), [this]() { onAbout(); });
 
@@ -1299,15 +1737,43 @@ private:
             decorate(id.c_str(), icon::VOICE_1 + static_cast<uint32_t>(v), [status, v]() { return status().voice == v; });
         }
         action("auto-verse-numbers").checked = [this]() { return m_autoVerseNumbers; };
-        action("properties").checked = [this]() { return propertiesShown(); };
-        action("collapse-properties").checked = [this]() { return collapsed(); };
+        action("lyrics-shift-space-back").checked = [this]() { return m_shiftSpaceBack; };
+        action("follow-soprano").checked = [this]() { return m_followSoprano; };
+        action("properties").checked = [this]() { return sideShown(m_propertiesSide); };
+        action("palettes").checked = [this]() { return sideShown(m_palettesSide); };
+        action("collapse-palettes").checked = [this]() { return collapsed(m_palettesSide); };
+        action("collapse-properties").checked = [this]() { return collapsed(m_propertiesSide); };
+        action("play").checked = [this]() { return m_playing; };
+        action("pause").checked = [this]() { return m_paused; };
+        action("loop").checked = [this]() { return m_loop; };
+        action("metronome").checked = [this]() { return m_metronome; };
+        action("count-in").checked = [this]() { return m_countIn; };
+        const struct {
+            const char* id;
+            uint32_t code;
+        } glyphs[] = { { "play", icon::PLAY }, { "play-from-start", icon::REWIND }, { "play-while-editing", icon::AUDIO },
+                       { "just-intonation", icon::TUNING_FORK }, { "zoom-in", icon::ZOOM_IN }, { "zoom-out", icon::ZOOM_OUT },
+                       { "fit-page", icon::PAGE }, { "show-invisible", icon::EYE_OPEN }, { "octave-up", icon::ARROW_UP },
+                       { "octave-down", icon::ARROW_DOWN }, { "toggle-break-beams", icon::BEAM_NONE }, { "auto-beams", icon::AUTO_TEXT },
+                       { "pause", icon::PAUSE }, { "stop", icon::STOP }, { "loop", icon::LOOP }, { "metronome", icon::METRONOME },
+                       { "count-in", icon::COUNT_IN }, { "text-bold", icon::TEXT_BOLD }, { "text-italic", icon::TEXT_ITALIC },
+                       { "text-underline", icon::TEXT_UNDERLINE }, { "text-strike", icon::TEXT_STRIKE },
+                       { "text-subscript", icon::TEXT_SUBSCRIPT }, { "text-superscript", icon::TEXT_SUPERSCRIPT },
+                       { "text-frame", icon::FRAME_SQUARE }, { "text-align-left", icon::TEXT_ALIGN_LEFT },
+                       { "text-align-center", icon::TEXT_ALIGN_CENTER }, { "text-align-right", icon::TEXT_ALIGN_RIGHT },
+                       { "add-expression", icon::TEXT_ITALIC },
+                       { "add-rehearsal-mark", icon::FRAME_SQUARE }, { "toggle-visible", icon::EYE_CLOSED },
+                       { "add-spacer-down", icon::SPACER }, { "add-vertical-frame", icon::VERTICAL_FRAME },
+                       { "style", icon::SETTINGS_COG }, { "page-settings", icon::ORIENTATION_PORTRAIT },
+                       { "insert-measure", icon::INSERT_ONE_MEASURE } };
+        for (const auto& g : glyphs) {
+            action(g.id).icon = g.code;
+        }
         action("show-invisible").checked = [this]() { return m_showInvisible; };
         action("show-formatting").checked = [this]() { return m_showFormatting; };
         action("show-frames").checked = [this]() { return m_showFrames; };
         action("play-while-editing").checked = [this]() { return m_playWhileEditing; };
         action("just-intonation").checked = [this]() { return m_justIntonation; };
-        action("toolbar-standard").checked = [this]() { return m_standardBar && m_aui.GetPane(m_standardBar).IsShown(); };
-        action("toolbar-note-input").checked = [this]() { return m_noteInputBar && m_aui.GetPane(m_noteInputBar).IsShown(); };
 
         for (size_t i = 0; i < m_actions.size(); ++i) {
             m_actions[i].menuId = ID_ACTION_FIRST + static_cast<int>(i);
@@ -1358,7 +1824,7 @@ private:
             } else {
                 menu = menus[top];
                 // separators: before the shortcuts item, and between groups of the Notes menu
-                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "delete-measures" || a.id == "system-break" || a.id == "auto-verse-numbers" || a.id == "properties" || a.id == "fit-width" || a.id == "pitch-up"
+                if ((a.id == "keyboard-shortcuts" || a.id == "quit" || a.id == "delete-measures" || a.id == "system-break" || a.id == "auto-verse-numbers" || a.id == "palettes" || a.id == "fit-width" || a.id == "pitch-up"
                      || a.id == "sharp" || a.id == "escape" || a.id == "extend-next-chord")
                     && menu->GetMenuItemCount() > 0) {
                     menu->AppendSeparator();
@@ -1385,52 +1851,285 @@ private:
         return keys.empty() ? label : label + wxT(" (") + keys.front() + wxT(")");
     }
 
-    //! MuseScore's note input toolbar: note input, durations, dot, rest, accidentals, tie, voices
-    wxToolBar* buildNoteInputBar()
+    struct ToolBar {
+        ToolBar(const char* i, const wxString& c, int r, wxToolBar* b)
+            : id(i), caption(c), row(r), bar(b) {}
+        std::string id;
+        wxString caption;
+        int row;        // where it is at first
+        wxToolBar* bar;
+    };
+
+    ToolBar* toolBar(const std::string& id)
     {
-        wxToolBar* bar = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, TOOLBAR_STYLE);
-        bar->SetToolBitmapSize(wxSize(ICON_BOX, ICON_BOX));
-        const bool paletteMode = g_forcePaletteMode || wxDisplayDepth() <= 8;
-        auto tool = [this, bar, paletteMode](const char* id, const wxColour& colour) {
-            const Action& a = action(id);
-            wxBitmap normal, disabled;
-            makeIcon(a.icon, colour, paletteMode, normal, disabled);
-            bar->AddTool(a.menuId, shortcuts::plainLabel(a.label), normal, disabled, a.checked ? wxITEM_CHECK : wxITEM_NORMAL,
-                         toolTip(a), helpText(a));
-        };
-        const wxColour ink = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
-        tool("note-input", ink);
-        bar->AddSeparator();
-        for (const char* id : { "duration-64", "duration-32", "duration-16", "duration-8", "duration-4", "duration-2", "duration-1",
-                                "duration-breve" }) {
-            tool(id, ink);
+        for (ToolBar& b : m_bars) {
+            if (b.id == id) {
+                return &b;
+            }
         }
-        bar->AddSeparator();
-        tool("dot", ink);
-        tool("rest", ink);
-        bar->AddSeparator();
-        tool("flat", ink);
-        tool("natural", ink);
-        tool("sharp", ink);
-        bar->AddSeparator();
-        tool("tie", ink);
-        tool("slur", ink);
-        bar->AddSeparator();
-        tool("triplet", ink);
-        tool("flip", ink);
-        bar->AddSeparator();
-        for (int v = 0; v < 4; ++v) {
-            tool(("voice-" + std::to_string(v + 1)).c_str(), VOICE_COLOURS[v]);
-        }
-        bar->Realize();
-        return bar;
+        return nullptr;
     }
 
-    void toggleBar(wxToolBar* bar)
+    //! The toolbars of commands with icons (all but the standard one). Those with no
+    //! glyph in the icon font have a drawing, or the notation itself.
+    void buildToolBars()
     {
-        wxAuiPaneInfo& pane = m_aui.GetPane(bar);
-        pane.Show(!pane.IsShown());
-        m_aui.Update();
+        static const struct {
+            const char* id;
+            const wxChar* caption;
+            int row;
+            std::vector<const char*> tools;     // actions; "": a separator
+        } BARS[] = {
+            { "player", wxT("Playback"), PLAYER_ROW, { "play-from-start", "play", "pause", "stop", "", "loop", "metronome", "count-in", "", "*position", "",
+                                                 "*tempo", "*volume", "", "play-while-editing", "just-intonation" } },
+            { "text-format", wxT("Text Format"), 4, { "*style", "*font", "*size", "text-larger", "text-smaller", "", "text-bold", "text-italic",
+                                                      "text-underline", "text-strike", "", "text-subscript", "text-superscript", "",
+                                                      "text-align-left", "text-align-center", "text-align-right", "", "text-color",
+                                                      "text-frame", "text-clear" } },
+            { "view", wxT("View"), 0, { "zoom-out", "zoom-in", "fit-width", "fit-page", "", "show-invisible", "", "palettes", "properties" } },
+            { "note-input", wxT("Note Input"), 1, { "note-input", "follow-soprano", "", "duration-64", "duration-32", "duration-16", "duration-8", "duration-4",
+                                                    "duration-2", "duration-1", "duration-breve", "", "dot", "rest", "", "flat", "natural",
+                                                    "sharp", "", "tie", "slur", "", "triplet", "flip", "", "voice-1", "voice-2", "voice-3",
+                                                    "voice-4" } },
+            { "note-tools", wxT("Note Tools"), 2, { "double-flat", "double-sharp", "", "octave-up", "octave-down", "", "double-stem",
+                                                    "toggle-break-beams", "auto-beams", "implode" } },
+            { "layout", wxT("Layout"), 2, { "system-break", "page-break", "", "add-spacer-down", "add-vertical-frame", "", "toggle-visible",
+                                            "mark-chorus-start", "", "style", "page-settings", "convert-to-slides" } },
+            { "measures", wxT("Measures"), 2, { "append-measure", "insert-measure", "delete-measures", "", "split-measure",
+                                                "split-measure-system-break", "join-measures" } },
+            { "text", wxT("Text"), 3, { "lyrics", "", "add-staff-text", "add-system-text", "add-tempo", "add-expression",
+                                        "add-rehearsal-mark" } },
+            { "notation", wxT("Notation"), 3, { "add-fermata", "add-breath-comma", "add-caesura", "", "add-staccato", "add-tenuto",
+                                                "add-accent", "add-marcato", "", "add-dynamic-p", "add-dynamic-mf", "add-dynamic-f",
+                                                "add-crescendo", "add-diminuendo", "", "add-barline-double", "add-barline-final",
+                                                "add-barline-start-repeat", "add-barline-end-repeat", "", "add-segno", "add-coda",
+                                                "add-volta-1", "add-volta-2" } },
+        };
+        // the pictures of some, by other names
+        static const std::map<std::string, std::string> PICTURES = {
+            { "system-break", "layout-system-break" }, { "page-break", "layout-page-break" },
+            { "add-staff-text", "staff-text" }, { "add-system-text", "system-text" },
+        };
+        const bool paletteMode = g_forcePaletteMode || wxDisplayDepth() <= 8;
+        const wxColour ink = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+        for (const auto& b : BARS) {
+            wxToolBar* bar = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, TOOLBAR_STYLE);
+            bar->SetToolBitmapSize(wxSize(icons::BOX, icons::BOX));
+            for (const std::string id : b.tools) {
+                if (id.empty()) {
+                    bar->AddSeparator();
+                    continue;
+                }
+                if (id[0] == '*') {
+                    addBarControls(bar, id);
+                    continue;
+                }
+                const Action& a = action(id);
+                const auto picture = PICTURES.find(id);
+                const std::string name = picture != PICTURES.end() ? picture->second : id.compare(0, 4, "add-") == 0 ? id.substr(4) : id;
+                const wxColour colour = id.compare(0, 6, "voice-") == 0 ? VOICE_COLOURS[id[6] - '1'] : ink;
+                wxBitmap normal, disabled;
+                icons::make(a.icon ? icons::glyph(a.icon) : icons::named(name), colour, paletteMode, normal, disabled);
+                bar->AddTool(a.menuId, shortcuts::plainLabel(a.label), normal, disabled, a.checked ? wxITEM_CHECK : wxITEM_NORMAL,
+                             toolTip(a), helpText(a));
+            }
+            bar->Realize();
+            m_bars.push_back(ToolBar(b.id, b.caption, b.row, bar));
+        }
+    }
+
+    //! The controls (not buttons) of the playback and the text format toolbars
+    void addBarControls(wxToolBar* bar, const std::string& id)
+    {
+        auto combo = [&](int comboId, int width, long style) {
+            wxComboBox* c = new wxComboBox(bar, comboId, wxEmptyString, wxDefaultPosition, wxSize(width, -1), 0, NULL, style);
+            bar->AddControl(c);
+            return c;
+        };
+        if (id == "*position") {
+            m_positionSlider = new wxSlider(bar, ID_POSITION, 0, 0, POSITION_STEPS, wxDefaultPosition, wxSize(150, SLIDER_HEIGHT), wxSL_HORIZONTAL);
+            m_positionSlider->SetToolTip(wxT("Where the music is"));
+            bar->AddControl(m_positionSlider);
+            m_positionText = new wxStaticText(bar, wxID_ANY, wxT("00:00 / 00:00   000.0"), wxDefaultPosition, wxSize(140, -1),
+                                              wxALIGN_LEFT | wxST_NO_AUTORESIZE);
+            m_positionText->SetToolTip(wxT("Time / length, and measure.beat"));
+            bar->AddControl(m_positionText);
+        } else if (id == "*tempo") {
+            m_tempoCombo = combo(ID_TEMPO, 75, wxCB_DROPDOWN | wxTE_PROCESS_ENTER);
+            for (int percent : { 25, 50, 60, 70, 75, 80, 90, 100, 110, 120, 125, 150, 200 }) {
+                m_tempoCombo->Append(wxString::Format(wxT("%d%%"), percent));
+            }
+            m_tempoCombo->SetValue(wxT("100%"));
+            m_tempoCombo->SetToolTip(wxT("Tempo, of the score's"));
+        } else if (id == "*volume") {
+            m_volumeSlider = new wxSlider(bar, ID_VOLUME, m_volume, 0, 100, wxDefaultPosition, wxSize(80, SLIDER_HEIGHT), wxSL_HORIZONTAL);
+            m_volumeSlider->SetToolTip(wxT("Volume"));
+            bar->AddControl(m_volumeSlider);
+        } else if (id == "*style") {
+            m_textStyleChoice = new wxChoice(bar, ID_TEXT_STYLE, wxDefaultPosition, wxSize(125, -1));
+            for (const std::string& name : noqt::textStyles()) {
+                m_textStyleChoice->Append(fromUtf8(name));
+            }
+            m_textStyleChoice->SetToolTip(wxT("Text style"));
+            bar->AddControl(m_textStyleChoice);
+        } else if (id == "*font") {
+            m_fontCombo = combo(ID_FONT, 150, wxCB_DROPDOWN | wxTE_PROCESS_ENTER);
+            for (const std::string& family : noqt::fontFamilies()) {
+                m_fontCombo->Append(fromUtf8(family));
+            }
+            m_fontCombo->SetToolTip(wxT("Font"));
+        } else if (id == "*size") {
+            m_fontSizeCombo = combo(ID_FONT_SIZE, 60, wxCB_DROPDOWN | wxTE_PROCESS_ENTER);
+            for (double size : TEXT_SIZES) {
+                m_fontSizeCombo->Append(sizeText(size));
+            }
+            m_fontSizeCombo->SetToolTip(wxT("Font size"));
+        }
+    }
+
+    static wxString sizeText(double size)
+    {
+        return size == std::floor(size) ? wxString::Format(wxT("%d"), static_cast<int>(size)) : wxString::Format(wxT("%g"), size);
+    }
+
+    // --- Text format toolbar ------------------------------------------------------------
+
+    void formatText(const std::function<void(noqt::Document&)>& change)
+    {
+        if (!m_doc) {
+            return;
+        }
+        const size_t revision = m_doc->revision();
+        change(*m_doc);
+        afterChange(m_doc->revision() != revision);
+        showMessage();
+        m_textFormat = m_doc->textFormat();
+    }
+
+    void stepTextSize(int step)
+    {
+        const double now = m_textFormat.size;
+        double next = now;
+        if (step > 0) {
+            next = now + 8.0; // beyond the list
+            for (double size : TEXT_SIZES) {
+                if (size > now + 0.01) {
+                    next = size;
+                    break;
+                }
+            }
+        } else {
+            next = now - 1.0;
+            for (double size : TEXT_SIZES) {
+                if (size < now - 0.01) {
+                    next = size;
+                }
+            }
+        }
+        formatText([next](noqt::Document& d) { d.setTextSize(next); });
+    }
+
+    void chooseTextColor()
+    {
+        wxColourData data;
+        data.SetColour(wxColour(fromUtf8(m_textFormat.color)));
+        data.SetChooseFull(true);
+        wxColourDialog dlg(this, &data);
+        if (dlg.ShowModal() == wxID_OK) {
+            const std::string color = toUtf8(dlg.GetColourData().GetColour().GetAsString(wxC2S_HTML_SYNTAX));
+            formatText([&color](noqt::Document& d) { d.setTextColor(color); });
+        }
+    }
+
+    //! The text toolbar's controls show the text at the cursor, or the selected ones
+    void updateTextFormat()
+    {
+        const size_t signature = m_doc ? m_doc->selectionSignature() : 0;
+        if (signature != m_textSignature || !m_doc || m_doc->isEditingText()) {
+            m_textFormat = m_doc ? m_doc->textFormat() : noqt::TextFormat();
+            m_textSignature = signature;
+        }
+        const noqt::TextFormat& f = m_textFormat;
+        // what is typed in a box stays until the score has the keyboard again
+        const bool refresh = m_refreshTextBoxes;
+        m_refreshTextBoxes = false;
+        for (wxWindow* w : { static_cast<wxWindow*>(m_textStyleChoice), static_cast<wxWindow*>(m_fontCombo),
+                             static_cast<wxWindow*>(m_fontSizeCombo) }) {
+            if (w->IsEnabled() != f.available) {
+                w->Enable(f.available);
+            }
+        }
+        if (m_textStyleChoice->GetSelection() != (f.available ? f.style : -1)) {
+            m_textStyleChoice->SetSelection(f.available ? f.style : wxNOT_FOUND);
+        }
+        const wxString font = f.available ? fromUtf8(f.font) : wxString();
+        if ((refresh || font != m_shownFont) && m_fontCombo->GetValue() != font) {
+            m_fontCombo->SetValue(font);
+        }
+        const wxString size = f.available && f.size > 0.0 ? sizeText(f.size) : wxString();
+        if ((refresh || size != m_shownSize) && m_fontSizeCombo->GetValue() != size) {
+            m_fontSizeCombo->SetValue(size);
+        }
+        m_shownFont = font;
+        m_shownSize = size;
+    }
+
+    void OnCanvasFocus(wxFocusEvent& event)
+    {
+        m_refreshTextBoxes = true;
+        event.Skip();
+    }
+
+    void OnTextStyle(wxCommandEvent& e)
+    {
+        const int style = e.GetSelection();
+        formatText([style](noqt::Document& d) { d.setTextStyle(style); });
+        m_canvas->SetFocus();
+    }
+
+    void applyFont(const wxString& family)
+    {
+        // a name typed: only one there is
+        for (const std::string& f : noqt::fontFamilies()) {
+            if (fromUtf8(f).CmpNoCase(family) == 0) {
+                if (f != m_textFormat.font) {
+                    formatText([&f](noqt::Document& d) { d.setTextFont(f); });
+                }
+                m_canvas->SetFocus();
+                return;
+            }
+        }
+        wxBell();
+        SetStatusText(wxT("There is no font of that name"), 0);
+        m_canvas->SetFocus(); // (the box shows the font again)
+    }
+
+    void OnFontSelected(wxCommandEvent& e) { applyFont(e.GetString()); }
+    void OnFontEntered(wxCommandEvent&) { applyFont(m_fontCombo->GetValue()); }
+
+    void applyFontSize(const wxString& text)
+    {
+        double size = 0.0;
+        if (text.ToDouble(&size) && size >= 1.0 && size <= 400.0) {
+            if (std::abs(size - m_textFormat.size) > 1e-6) { // (some systems send Enter twice)
+                formatText([size](noqt::Document& d) { d.setTextSize(size); });
+            }
+        } else {
+            wxBell();
+        }
+        m_canvas->SetFocus();
+    }
+
+    void OnFontSizeSelected(wxCommandEvent& e) { applyFontSize(e.GetString()); }
+    void OnFontSizeEntered(wxCommandEvent&) { applyFontSize(m_fontSizeCombo->GetValue()); }
+
+    void toggleBar(const std::string& id)
+    {
+        if (ToolBar* bar = toolBar(id)) {
+            wxAuiPaneInfo& pane = m_aui.GetPane(bar->bar);
+            pane.Show(!pane.IsShown());
+            m_aui.Update();
+        }
     }
 
     //! After the shortcuts changed
@@ -1440,10 +2139,10 @@ private:
             if (a.inMenu) {
                 GetMenuBar()->SetHelpString(a.menuId, helpText(a));
             }
-            for (wxToolBar* bar : { m_standardBar, m_noteInputBar }) {
-                if (bar->FindById(a.menuId)) {
-                    bar->SetToolShortHelp(a.menuId, toolTip(a));
-                    bar->SetToolLongHelp(a.menuId, helpText(a));
+            for (ToolBar& b : m_bars) {
+                if (b.bar->FindById(a.menuId)) {
+                    b.bar->SetToolShortHelp(a.menuId, toolTip(a));
+                    b.bar->SetToolLongHelp(a.menuId, helpText(a));
                 }
             }
         }
@@ -1500,7 +2199,22 @@ private:
                 }
                 m_doc->insertText(" "); // a space in the lyric, as MuseScore's Ctrl+Space
                 break;
+            case WXK_CONTROL: case WXK_ALT: case WXK_SHIFT: case WXK_MENU:
+                return false; // (Windows: pressed on its own, or on the way to Ctrl+B...)
             default:
+                if (ctrl && !event.AltDown() && !shift) {
+                    // as MuseScore, only in an edited text
+                    using TT = noqt::Document::TextToggle;
+                    const int k = event.GetKeyCode();
+                    if (k == 'B' || k == 'I' || k == 'U') {
+                        m_doc->toggleTextFormat(k == 'B' ? TT::Bold : k == 'I' ? TT::Italic : TT::Underline);
+                        break;
+                    }
+                    if (k == 'A') {
+                        m_doc->textSelectAll();
+                        break;
+                    }
+                }
                 if (ctrl || event.AltDown()) {
                     m_doc->endEditText(); // e.g. Ctrl+S, Ctrl+Z: as MuseScore, the edit ends first
                     afterChange(m_doc->revision() != revision);
@@ -1516,7 +2230,9 @@ private:
             if (c == wxT(' ') && ctrl) {
                 return true; // already inserted (some systems also send the character)
             } else if (c == wxT(' ') && lyrics) {
-                m_doc->lyricsMove(shift ? LM::PrevWord : LM::NextWord);
+                // (wxGTK doesn't tell Shift with a typed space: the keyboard does)
+                const bool shifted = shift || wxGetKeyState(WXK_SHIFT);
+                m_doc->lyricsMove(shifted && m_shiftSpaceBack ? LM::PrevWord : LM::NextWord);
             } else if (c == wxT('-') && lyrics) {
                 m_doc->lyricsMove(LM::NextSyllable);
             } else if (c == wxT('_') && lyrics) {
@@ -1533,6 +2249,12 @@ private:
 
     bool runShortcut(const wxString& shortcut)
     {
+        if (m_doc && m_doc->isDraggingHandle()) {
+            return true; // nothing else while dragging
+        }
+        if (handleKey(shortcut)) {
+            return true;
+        }
         const std::string id = m_keymap.actionFor(shortcut);
         if (id.empty()) {
             return false;
@@ -1542,6 +2264,49 @@ private:
             return false;
         }
         a.run();
+        return true;
+    }
+
+    //! While a slur, tie, stem or beam is selected: the arrows move its current handle,
+    //! Tab chooses another, Home puts it back, as in MuseScore's edit mode
+    bool handleKey(wxString key)
+    {
+        if (!m_doc || m_doc->handles().empty()) {
+            return false;
+        }
+        auto modifier = [&key](const wxChar* name) {
+            const wxString prefix = wxString(name) + wxT("+");
+            if (key.StartsWith(prefix) && key.length() > prefix.length()) {
+                key = key.Mid(prefix.length());
+                return true;
+            }
+            return false;
+        };
+        const bool ctrl = modifier(wxT("Ctrl"));
+        const bool alt = modifier(wxT("Alt"));
+        const bool shift = modifier(wxT("Shift"));
+        using HK = noqt::Document::HandleKey;
+        HK k;
+        if (key == wxT("Left")) {
+            k = HK::Left;
+        } else if (key == wxT("Right")) {
+            k = HK::Right;
+        } else if (key == wxT("Up")) {
+            k = HK::Up;
+        } else if (key == wxT("Down")) {
+            k = HK::Down;
+        } else if (key == wxT("Tab") && !ctrl && !alt) {
+            k = shift ? HK::PrevHandle : HK::NextHandle;
+        } else if (key == wxT("Home") && !ctrl && !alt && !shift) {
+            k = HK::Home;
+        } else {
+            return false;
+        }
+        const size_t revision = m_doc->revision();
+        if (!m_doc->handleKey(k, shift, ctrl, alt)) {
+            return false;
+        }
+        afterChange(m_doc->revision() != revision);
         return true;
     }
 
@@ -1645,7 +2410,27 @@ private:
         }
     }
 
-    void togglePlay(bool fromStart)
+    // --- Playing ---------------------------------------------------------------------
+    // Times are the score's (as noqt::Playback's), in seconds at its own tempo
+
+    void preparePlayback()
+    {
+        m_playback = m_doc->playback();
+        m_playbackRevision = m_doc->revision();
+        m_loopStart = m_playback.rangeEnd > 0.0 ? m_playback.start : 0.0;
+        m_loopEnd = m_playback.rangeEnd > 0.0 ? m_playback.rangeEnd : m_playback.length;
+    }
+
+    //! Another score
+    void forgetPlayback()
+    {
+        m_playback = noqt::Playback();
+        m_playbackRevision = static_cast<size_t>(-1);
+        m_positionSignature = 0;
+        m_textSignature = 0;
+    }
+
+    void togglePlay()
     {
         if (m_playing) {
             stopPlaying();
@@ -1654,10 +2439,22 @@ private:
         if (!m_doc) {
             return;
         }
-        m_playback = m_doc->playback(fromStart);
-        if (m_playback.notes.empty()) {
+        const bool paused = m_paused;
+        preparePlayback();
+        startPlaying(paused ? m_pausedAt : m_playback.start, true);
+    }
+
+    //! Plays from a time on, with the clicks before it if there are to be some
+    bool startPlaying(double from, bool countIn)
+    {
+        const double end = m_loop ? m_loopEnd : m_playback.length;
+        if (m_playback.notes.empty() || (from >= end && m_loop && m_loopStart >= end)) {
+            stopPlaying();
             SetStatusText(wxT("Nothing to play"), 0);
-            return;
+            return false;
+        }
+        if (from >= end - 0.01) {
+            from = m_loop ? m_loopStart : 0.0;
         }
         std::vector<audio::Tone> tones;
         tones.reserve(m_playback.notes.size());
@@ -1669,35 +2466,173 @@ private:
             tones.push_back(t);
         }
         tune(tones);
-        wxBusyCursor busy;
-        if (!audioOutput().play(audio::render(tones))) {
+
+        // the clicks before: a measure's
+        double lead = 0.0;
+        std::vector<audio::Tone> clicks;
+        auto click = [this, &clicks](double time, bool first) {
+            audio::Tone t;
+            t.start = time;
+            t.duration = 0.05;
+            t.pitch = first ? 98 : 91;
+            t.volume = 0.8;
+            clicks.push_back(t);
+        };
+        if (countIn && m_countIn) {
+            const auto beat = beatAt(from);
+            if (beat != m_playback.beats.end()) {
+                int count = 0;
+                for (const noqt::PlayBeat& b : m_playback.beats) {
+                    count = std::max(count, b.beat);
+                }
+                for (int i = 0; i < count; ++i) {
+                    click(i * beat->duration / m_speed, i == 0);
+                }
+                lead = count * beat->duration / m_speed;
+            }
+        }
+        if (m_metronome) {
+            for (const noqt::PlayBeat& b : m_playback.beats) {
+                if (b.time >= from - 1e-6 && b.time < end - 1e-6) {
+                    click(lead + (b.time - from) / m_speed, b.beat == 1);
+                }
+            }
+        }
+
+        std::vector<audio::Tone> part = clicks;
+        for (const audio::Tone& t : tones) {
+            const double a = std::max(t.start, from), z = std::min(t.start + t.duration, end);
+            if (z > a + 1e-6) {
+                audio::Tone p = t;
+                p.start = lead + (a - from) / m_speed;
+                p.duration = (z - a) / m_speed;
+                part.push_back(p);
+            }
+        }
+        if (part.empty()) {
+            stopPlaying();
+            return false;
+        }
+        std::vector<int16_t> samples;
+        {
+            wxBusyCursor busy;
+            samples = audio::render(part);
+            // not past the end (the last notes' fade): so a loop goes on in time
+            const size_t length = static_cast<size_t>((lead + (end - from) / m_speed) * audio::SAMPLE_RATE);
+            if (m_loop && length > 0) {
+                samples.resize(length, 0);
+            }
+            const double volume = m_volume * m_volume / 10000.0;
+            for (int16_t& sample : samples) {
+                sample = static_cast<int16_t>(sample * volume);
+            }
+        }
+        if (!audioOutput().play(std::move(samples))) {
+            m_playing = false;
+            m_playTimer.Stop();
             const std::string error = audioOutput().error();
             wxMessageBox(error.empty() ? wxString(wxT("The score can't be played.")) : fromUtf8(error), APP_NAME,
                          wxOK | wxICON_WARNING, this);
-            return;
+            return false;
         }
         m_playing = true;
+        m_paused = false;
+        m_playFrom = from;
+        m_playLead = lead;
+        m_playSpeed = m_speed;
         m_playTimer.Start(30);
         updatePlayCursor();
+        return true;
+    }
+
+    //! The last beat by a time
+    std::vector<noqt::PlayBeat>::const_iterator beatAt(double time) const
+    {
+        const auto& beats = m_playback.beats;
+        auto it = std::upper_bound(beats.begin(), beats.end(), time + 1e-6,
+                                   [](double t, const noqt::PlayBeat& b) { return t < b.time; });
+        return it == beats.begin() ? it : it - 1;
+    }
+
+    //! Where the music is
+    double playTime()
+    {
+        if (!m_playing) {
+            return m_paused ? m_pausedAt : m_doc ? m_doc->selectionTime() : 0.0;
+        }
+        return m_playFrom + std::max(0.0, audioOutput().position() - m_playLead) * m_playSpeed;
+    }
+
+    //! Goes on from where it is, after a setting changed
+    void replay()
+    {
+        if (m_playing) {
+            startPlaying(playTime(), false);
+        }
+    }
+
+    void pause()
+    {
+        if (m_playing) {
+            const double at = playTime();
+            silence();
+            m_paused = true;
+            m_pausedAt = at;
+            m_pausedSelection = m_doc->selectionSignature();
+        } else if (m_paused) {
+            togglePlay();
+        }
+    }
+
+    //! Plays from there, or from there when Play is pressed
+    void seek(double time)
+    {
+        if (!m_doc) {
+            return;
+        }
+        if (m_playing) {
+            startPlaying(time, false);
+            return;
+        }
+        if (m_playbackRevision != m_doc->revision()) {
+            preparePlayback();
+        }
+        m_paused = true;
+        m_pausedAt = time;
+        m_pausedSelection = m_doc->selectionSignature();
+        showPlayCursor(time);
+    }
+
+    void silence()
+    {
+        m_playing = false;
+        m_playTimer.Stop();
+        audioOutput().stop();
     }
 
     void stopPlaying()
     {
-        if (!m_playing) {
+        if (!m_playing && !m_paused) {
             return;
         }
-        m_playing = false;
-        m_playTimer.Stop();
-        audioOutput().stop();
+        m_paused = false;
+        if (m_playing) {
+            silence();
+        }
+        m_positionSignature = static_cast<size_t>(-1); // shown again when idle
         m_canvas->setPlayCursor(false);
     }
 
     void updatePlayCursor()
     {
-        const double t = audioOutput().position();
+        showPlayCursor(playTime());
+    }
+
+    void showPlayCursor(double t)
+    {
         // the last chord started by now
         const auto& positions = m_playback.positions;
-        auto it = std::upper_bound(positions.begin(), positions.end(), t,
+        auto it = std::upper_bound(positions.begin(), positions.end(), t + 1e-6,
                                    [](double time, const noqt::PlayPosition& p) { return time < p.time; });
         if (it == positions.begin()) {
             return;
@@ -1715,11 +2650,131 @@ private:
             return;
         }
         if (!audioOutput().isPlaying()) {
-            stopPlaying();
+            if (!m_loop || !startPlaying(m_loopStart, false)) {
+                stopPlaying();
+            }
             return;
         }
         updatePlayCursor();
+        showPosition();
     }
+
+    static wxString timeText(double seconds)
+    {
+        const int t = static_cast<int>(std::max(0.0, seconds));
+        return wxString::Format(wxT("%d:%02d"), t / 60, t % 60);
+    }
+
+    //! The position slider and text
+    void showPosition()
+    {
+        if (!m_doc) {
+            m_positionText->SetLabel(wxEmptyString);
+            m_positionSlider->SetValue(0);
+            return;
+        }
+        if (m_seeking) {
+            return;
+        }
+        showPositionText(playTime());
+        const int step = m_playback.length > 0.0 ? static_cast<int>(playTime() / m_playback.length * POSITION_STEPS + 0.5) : 0;
+        if (m_positionSlider->GetValue() != step) {
+            m_positionSlider->SetValue(step);
+        }
+    }
+
+    void showPositionText(double time)
+    {
+        wxString text = timeText(time / m_speed) + wxT(" / ") + timeText(m_playback.length / m_speed);
+        const auto beat = beatAt(time);
+        if (beat != m_playback.beats.end()) {
+            text += wxString::Format(wxT("    %d.%d"), beat->measure, beat->beat);
+        }
+        if (m_positionText->GetLabel() != text) {
+            m_positionText->SetLabel(text);
+        }
+    }
+
+    //! When idle: the toolbar as the score and the selection are now
+    void updatePlayer()
+    {
+        if (!m_doc) {
+            m_paused = false;
+            if (!m_positionText->GetLabel().empty()) {
+                showPosition();
+            }
+            return;
+        }
+        // the slider let go
+        if (m_seeking && !wxGetMouseState().LeftDown()) {
+            m_seeking = false;
+            seek(m_positionSlider->GetValue() * m_playback.length / POSITION_STEPS);
+            m_canvas->SetFocus();
+        }
+        if (m_volumeMoved && !wxGetMouseState().LeftDown()) {
+            m_volumeMoved = false;
+            replay();
+            m_canvas->SetFocus();
+        }
+        if (m_playing) {
+            return;
+        }
+        // something else was selected: that is where to play from
+        if (m_paused && m_doc->selectionSignature() != m_pausedSelection) {
+            stopPlaying();
+        }
+        const size_t signature = m_doc->selectionSignature();
+        if (m_playbackRevision != m_doc->revision() && !m_doc->isEditingText() && !m_playerTimer.IsRunning()) {
+            m_playerTimer.Start(400, true); // not at every key
+        }
+        if (signature != m_positionSignature || m_paused) {
+            m_positionSignature = signature;
+            showPosition();
+        }
+    }
+
+    void OnPlayerTimer(wxTimerEvent&)
+    {
+        if (m_doc && !m_playing && m_playbackRevision != m_doc->revision()) {
+            preparePlayback();
+            showPosition();
+        }
+    }
+
+    void OnPositionSlider(wxCommandEvent&)
+    {
+        m_seeking = true;
+        showPositionText(m_positionSlider->GetValue() * m_playback.length / POSITION_STEPS);
+        wxWakeUpIdle();
+    }
+
+    void OnVolumeSlider(wxCommandEvent&)
+    {
+        m_volume = m_volumeSlider->GetValue();
+        m_volumeMoved = true;
+        wxWakeUpIdle();
+    }
+
+    void applyTempo(wxString text)
+    {
+        text.Replace(wxT("%"), wxEmptyString);
+        double percent = 0.0;
+        if (text.Trim().Trim(false).ToDouble(&percent) && percent >= 10.0 && percent <= 400.0) {
+            const double at = m_playing ? playTime() : 0.0;
+            m_speed = percent / 100.0;
+            if (m_playing) {
+                startPlaying(at, false);
+            }
+        } else {
+            wxBell();
+        }
+        m_tempoCombo->SetValue(wxString::Format(wxT("%d%%"), static_cast<int>(m_speed * 100 + 0.5)));
+        showPosition();
+        m_canvas->SetFocus();
+    }
+
+    void OnTempoSelected(wxCommandEvent& e) { applyTempo(e.GetString()); }
+    void OnTempoEntered(wxCommandEvent&) { applyTempo(m_tempoCombo->GetValue()); }
 
     //! Switches an on/off setting, remembered in settings.ini
     void toggleSetting(bool& setting, const wxString& key)
@@ -1758,6 +2813,32 @@ private:
         showMessage();
     }
 
+    void applyPalette(const std::string& id)
+    {
+        if (!m_doc) {
+            return;
+        }
+        if (m_doc->canAdd(id)) {
+            addNotation(id);
+        } else {
+            SetStatusText(wxT("Select where to add it first, or drag it onto the score"), 0);
+        }
+        m_canvas->SetFocus();
+    }
+
+    void dropPalette(const std::string& id, const wxPoint& screen)
+    {
+        size_t page = 0;
+        double x = 0.0, y = 0.0;
+        if (m_doc && m_canvas->pagePositionAt(screen, page, x, y)) {
+            const size_t revision = m_doc->revision();
+            m_doc->addAt(id, page, x, y);
+            afterChange(m_doc->revision() != revision);
+            showMessage();
+        }
+        m_canvas->SetFocus();
+    }
+
     void addOtherTimeSignature()
     {
         const wxString text = wxGetTextFromUser(wxT("Time signature (such as 7/4):"), wxT("Time Signature"), wxT("4/4"), this);
@@ -1791,78 +2872,106 @@ private:
         showMessage();
     }
 
-    void showProperties(bool show)
+    //! A panel at the side, which folds into a strip
+    struct Side {
+        wxPanel* pane = nullptr;
+        PaneStrip* strip = nullptr;
+    };
+
+    void showSide(Side& side, bool show)
     {
-        m_aui.GetPane(m_propertiesPane).Show(show);
-        m_aui.GetPane(m_propertiesStrip).Hide();
+        m_aui.GetPane(side.pane).Show(show);
+        m_aui.GetPane(side.strip).Hide();
         m_aui.Update();
         m_canvas->SetFocus();
     }
 
-    bool propertiesShown()
+    bool sideShown(const Side& side)
     {
-        return m_propertiesPane && (m_aui.GetPane(m_propertiesPane).IsShown() || collapsed());
+        return side.pane && (m_aui.GetPane(side.pane).IsShown() || collapsed(side));
     }
 
-    bool collapsed()
+    bool collapsed(const Side& side)
     {
-        return m_propertiesStrip && m_aui.GetPane(m_propertiesStrip).IsShown();
+        return side.strip && m_aui.GetPane(side.strip).IsShown();
     }
 
-    //! Folds the properties panel into a narrow strip on its side of the window
-    void collapseProperties(bool collapse)
+    //! Folds the panel into a narrow strip on its side of the window, or opens it again
+    void collapseSide(Side& side, bool collapse)
     {
-        wxAuiPaneInfo& pane = m_aui.GetPane(m_propertiesPane);
-        wxAuiPaneInfo& strip = m_aui.GetPane(m_propertiesStrip);
+        wxAuiPaneInfo& pane = m_aui.GetPane(side.pane);
+        wxAuiPaneInfo& strip = m_aui.GetPane(side.strip);
         if (collapse && pane.IsDocked()) {
             strip.Direction(pane.dock_direction);
         }
         pane.Show(!collapse);
         strip.Show(collapse);
-        m_stripButton->SetLabel(strip.dock_direction == wxAUI_DOCK_RIGHT ? wxT("<") : wxT(">"));
+        side.strip->onRight = strip.dock_direction == wxAUI_DOCK_RIGHT;
         m_aui.Update();
         m_canvas->SetFocus();
     }
 
-    void buildPropertiesPane()
+    void searchPalettes()
     {
-        m_propertiesPane = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
-        m_properties = new PropertiesPanel(m_propertiesPane);
-        wxButton* collapse = new wxButton(m_propertiesPane, action("collapse-properties").menuId, wxT("<<  Collapse"), wxDefaultPosition,
+        if (collapsed(m_palettesSide)) {
+            collapseSide(m_palettesSide, false);
+        } else if (!sideShown(m_palettesSide)) {
+            showSide(m_palettesSide, true);
+        }
+        m_focusPaletteSearch = true; // (not under the menu's event, which gives the score the focus)
+        wxWakeUpIdle();
+    }
+
+    //! The panel, with a Collapse button above its contents
+    void buildSide(Side& side, const std::string& collapseAction, const wxString& label, std::function<wxWindow*(wxWindow*)> contents)
+    {
+        side.pane = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
+        wxButton* collapse = new wxButton(side.pane, action(collapseAction).menuId, wxT("<<  Collapse"), wxDefaultPosition,
                                           wxDefaultSize, wxNO_BORDER | wxBU_EXACTFIT);
         wxBoxSizer* sizer = new wxBoxSizer(wxVERTICAL);
         sizer->Add(collapse, 0, wxALIGN_RIGHT);
-        sizer->Add(m_properties, 1, wxEXPAND);
-        m_propertiesPane->SetSizer(sizer);
-
-        m_propertiesStrip = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(STRIP_WIDTH, 100));
-        m_stripButton = new wxButton(m_propertiesStrip, action("collapse-properties").menuId, wxT(">"), wxDefaultPosition,
-                                     wxSize(STRIP_WIDTH, 60));
-        m_stripButton->SetToolTip(wxT("Show the properties panel"));
-        wxBoxSizer* strip = new wxBoxSizer(wxVERTICAL);
-        strip->Add(m_stripButton, 0, wxEXPAND);
-        m_propertiesStrip->SetSizer(strip);
-        for (wxButton* b : { collapse, m_stripButton }) {
-            b->Connect(wxEVT_COMMAND_BUTTON_CLICKED, wxCommandEventHandler(MainFrame::OnAction), NULL, this);
-        }
+        sizer->Add(contents(side.pane), 1, wxEXPAND);
+        side.pane->SetSizer(sizer);
+        collapse->Connect(wxEVT_COMMAND_BUTTON_CLICKED, wxCommandEventHandler(MainFrame::OnAction), NULL, this);
+        side.strip = new PaneStrip(this, label, [this, &side]() { collapseSide(side, false); });
     }
 
-    //! The toolbars and the properties panel can be dragged to other places, or out
-    //! of the window; where they are is remembered
+    void buildSidePanes()
+    {
+        buildSide(m_palettesSide, "collapse-palettes", wxT("Palettes"), [this](wxWindow* parent) -> wxWindow* {
+            return m_palettes = new PalettePanel(parent);
+        });
+        buildSide(m_propertiesSide, "collapse-properties", wxT("Properties"), [this](wxWindow* parent) -> wxWindow* {
+            return m_properties = new PropertiesPanel(parent);
+        });
+    }
+
+    //! The toolbars and the panels can be dragged to other places, or out of the
+    //! window; where they are is remembered
     void dockPanes()
     {
         m_aui.SetManagedWindow(this);
         m_aui.SetFlags(wxAUI_MGR_DEFAULT & ~wxAUI_MGR_TRANSPARENT_HINT & ~wxAUI_MGR_VENETIAN_BLINDS_HINT | wxAUI_MGR_RECTANGLE_HINT);
         m_aui.SetDockSizeConstraint(0.5, 0.5);
-        m_aui.AddPane(m_standardBar, wxAuiPaneInfo().Name(wxT("standard")).Caption(wxT("Standard")).ToolbarPane().Top().Row(0)
-                      .LeftDockable(false).RightDockable(false).BestSize(m_standardBar->GetBestSize()));
-        m_aui.AddPane(m_noteInputBar, wxAuiPaneInfo().Name(wxT("note-input")).Caption(wxT("Note Input")).ToolbarPane().Top().Row(1)
-                      .LeftDockable(false).RightDockable(false).BestSize(m_noteInputBar->GetBestSize()));
-        m_aui.AddPane(m_propertiesPane, wxAuiPaneInfo().Name(wxT("properties")).Caption(wxT("Properties")).Left().Layer(0)
-                      .BestSize(PROPERTIES_WIDTH, 500).MinSize(180, 120).FloatingSize(PROPERTIES_WIDTH, 560).CloseButton(true)
-                      .TopDockable(false).BottomDockable(false));
-        m_aui.AddPane(m_propertiesStrip, wxAuiPaneInfo().Name(wxT("properties-strip")).CaptionVisible(false).Left().Layer(1)
-                      .BestSize(STRIP_WIDTH, 100).MinSize(STRIP_WIDTH, 60).Fixed().Floatable(false).Movable(false).PaneBorder(false).Hide());
+        std::map<int, int> rowEnd;
+        for (ToolBar& b : m_bars) {
+            const wxSize size = b.bar->GetBestSize();
+            m_aui.AddPane(b.bar, wxAuiPaneInfo().Name(fromUtf8(b.id)).Caption(b.caption).ToolbarPane().Top().Row(b.row)
+                          .Position(rowEnd[b.row]).LeftDockable(false).RightDockable(false).BestSize(size));
+            if (b.row == PLAYER_ROW) {
+                m_aui.GetPane(b.bar).Bottom().Row(0);
+            }
+            rowEnd[b.row] += size.x + TOOLBAR_GAP;
+        }
+        auto side = [this](Side& s, const wxString& name, const wxString& caption, int position) {
+            m_aui.AddPane(s.pane, wxAuiPaneInfo().Name(name).Caption(caption).Left().Layer(0).Position(position)
+                          .BestSize(PROPERTIES_WIDTH, 400).MinSize(180, 120).FloatingSize(PROPERTIES_WIDTH, 560).CloseButton(true)
+                          .TopDockable(false).BottomDockable(false));
+            m_aui.AddPane(s.strip, wxAuiPaneInfo().Name(name + wxT("-strip")).CaptionVisible(false).Left().Layer(1).Position(position)
+                          .BestSize(STRIP_WIDTH, 100).MinSize(STRIP_WIDTH, 60).Floatable(false).Movable(false).PaneBorder(false).Hide());
+        };
+        side(m_palettesSide, wxT("palettes"), wxT("Palettes"), 0);
+        side(m_propertiesSide, wxT("properties"), wxT("Properties"), 1);
         m_aui.AddPane(m_canvas, wxAuiPaneInfo().Name(wxT("score")).CenterPane().PaneBorder(false));
         m_aui.Update();
         m_defaultLayout = m_aui.SavePerspective();
@@ -1873,8 +2982,25 @@ private:
 
     void loadLayout(const wxString& layout)
     {
+        // a layout of an earlier version doesn't know the newer panes: these stay as they are
+        std::vector<wxAuiPaneInfo> newer;
+        wxAuiPaneInfoArray& panes = m_aui.GetAllPanes();
+        for (size_t i = 0; i < panes.GetCount(); ++i) {
+            if (layout.Find(wxT("name=") + panes[i].name + wxT(";")) == wxNOT_FOUND) {
+                newer.push_back(panes[i]);
+            }
+        }
         m_aui.LoadPerspective(layout, false);
+        for (const wxAuiPaneInfo& info : newer) {
+            m_aui.GetPane(info.name) = info;
+        }
+        for (ToolBar& b : m_bars) {
+            m_aui.GetPane(b.bar).BestSize(b.bar->GetBestSize()); // (it may have had fewer buttons)
+        }
         m_aui.GetPane(m_canvas).Show();
+        for (Side* side : { &m_palettesSide, &m_propertiesSide }) {
+            side->strip->onRight = m_aui.GetPane(side->strip).dock_direction == wxAUI_DOCK_RIGHT;
+        }
         m_aui.Update();
     }
 
@@ -1890,6 +3016,8 @@ private:
         settings.Write(wxT("Export/Trim"), m_export.picture.trim);
         settings.Write(wxT("Export/TrimMargin"), static_cast<long>(m_export.picture.trimMargin));
         settings.Write(wxT("FoldedProperties"), m_properties->foldedSections());
+        settings.Write(wxT("Volume"), static_cast<long>(m_volume));
+        settings.Write(wxT("OpenPalettes"), m_palettes->openSections());
         settings.Flush();
     }
 
@@ -2096,8 +3224,186 @@ private:
         // (a newly opened score shows everything)
         if (m_doc) {
             m_doc->setAutoVerseNumbers(m_autoVerseNumbers);
+            m_doc->setFollowSoprano(m_followSoprano);
             m_doc->setShown(m_showInvisible, m_showFormatting, m_showFrames);
         }
+    }
+
+    // --- Right-click menus ----------------------------------------------------------
+
+    //! The commands for what is selected (or, editing a text, for the text), at a
+    //! client position of the score. Items are the menus' actions, so they work and are
+    //! enabled as there.
+    void showContextMenu(const wxPoint& at)
+    {
+        if (!m_doc) {
+            return;
+        }
+        m_textFormat = m_doc->textFormat(); // (the text items show it)
+        wxMenu menu;
+        auto item = [this](wxMenu& m, const char* id) {
+            const Action& a = action(id);
+            if (!a.run) {
+                return;
+            }
+            if (a.checked) {
+                m.AppendCheckItem(a.menuId, a.label, helpText(a));
+                m.Check(a.menuId, a.checked());
+            } else {
+                m.Append(a.menuId, a.label, helpText(a));
+            }
+            m.Enable(a.menuId, !a.enabled || a.enabled());
+        };
+        auto items = [&item](wxMenu& m, std::initializer_list<const char*> ids) {
+            for (const char* id : ids) {
+                item(m, id);
+            }
+        };
+        auto separator = [](wxMenu& m) {
+            const size_t n = m.GetMenuItemCount();
+            if (n > 0 && !m.FindItemByPosition(n - 1)->IsSeparator()) {
+                m.AppendSeparator();
+            }
+        };
+        // the actions of a menu category ("Notes/Duration"...), as a submenu
+        auto submenu = [this](wxMenu& m, const wxString& label, const wxString& category) {
+            wxMenu* sub = new wxMenu;
+            for (const Action& a : m_actions) {
+                if (a.category == category && a.inMenu) {
+                    if (a.checked) {
+                        sub->AppendCheckItem(a.menuId, a.label, helpText(a));
+                        sub->Check(a.menuId, a.checked());
+                    } else {
+                        sub->Append(a.menuId, a.label, helpText(a));
+                    }
+                    sub->Enable(a.menuId, !a.enabled || a.enabled());
+                }
+            }
+            m.Append(wxID_ANY, label, sub);
+        };
+        // Add: lyrics and the notation of the Add menu's submenus
+        auto addMenu = [this, &item](wxMenu& m) {
+            wxMenu* add = new wxMenu;
+            item(*add, "lyrics");
+            std::map<wxString, wxMenu*> subs;
+            for (const Action& a : m_actions) {
+                if (!a.inMenu || !a.category.StartsWith(wxT("Add/"))) {
+                    continue;
+                }
+                wxMenu*& sub = subs[a.category];
+                if (!sub) {
+                    sub = new wxMenu;
+                    add->Append(wxID_ANY, a.category.AfterFirst(wxT('/')), sub);
+                }
+                sub->Append(a.menuId, a.label, helpText(a));
+                sub->Enable(a.menuId, !a.enabled || a.enabled());
+            }
+            m.Append(wxID_ANY, wxT("&Add"), add);
+        };
+        auto clipboard = [&](bool cut) {
+            if (cut) {
+                item(menu, "cut");
+            }
+            items(menu, { "copy", "paste", "delete" });
+        };
+        auto look = [&]() {
+            separator(menu);
+            items(menu, { "select-similar", "select-similar-staff" });
+            separator(menu);
+            items(menu, { "toggle-visible", "reset-shapes" });
+            separator(menu);
+            item(menu, "properties");
+        };
+
+        const std::string kind = m_doc->selectionKind();
+        if (m_doc->isEditingText()) {
+            submenu(menu, wxT("&Text Format"), wxT("Format/Text"));
+            separator(menu);
+            item(menu, "finish-text");
+        } else if (kind == "Note" || kind == "Rest") {
+            const bool note = kind == "Note";
+            clipboard(true);
+            separator(menu);
+            if (note) {
+                items(menu, { "pitch-up", "pitch-down", "octave-up", "octave-down" });
+                separator(menu);
+            }
+            submenu(menu, wxT("D&uration"), wxT("Notes/Duration"));
+            items(menu, { "dot", "double-duration", "halve-duration" });
+            if (note) {
+                wxMenu* accidentals = new wxMenu;
+                items(*accidentals, { "sharp", "flat", "natural", "double-sharp", "double-flat" });
+                menu.Append(wxID_ANY, wxT("A&ccidental"), accidentals);
+            }
+            submenu(menu, wxT("&Voice"), wxT("Notes/Voice"));
+            separator(menu);
+            if (note) {
+                items(menu, { "tie", "slur", "flip", "double-stem", "implode" });
+                separator(menu);
+            }
+            items(menu, { "toggle-break-beams", "auto-beams" });
+            separator(menu);
+            addMenu(menu);
+            look();
+        } else if (kind == "range" || kind == "list") {
+            clipboard(true);
+            if (kind == "range") {
+                item(menu, "time-delete");
+                separator(menu);
+                wxMenu* measures = new wxMenu;
+                items(*measures, { "insert-measure", "insert-measures", "append-measures", "delete-measures", "split-measure",
+                                   "split-measures-at", "join-measures" });
+                menu.Append(wxID_ANY, wxT("&Measures"), measures);
+                items(menu, { "system-break", "page-break" });
+                separator(menu);
+                items(menu, { "slur", "implode", "double-stem" });
+                submenu(menu, wxT("D&uration"), wxT("Notes/Duration"));
+                submenu(menu, wxT("&Voice"), wxT("Notes/Voice"));
+                separator(menu);
+                addMenu(menu);
+            } else {
+                separator(menu);
+                item(menu, "flip");
+            }
+            look();
+        } else if (kind == "Lyrics" || kind == "Text") {
+            item(menu, "edit-text");
+            separator(menu);
+            clipboard(true);
+            separator(menu);
+            submenu(menu, wxT("&Text Format"), wxT("Format/Text"));
+            look();
+        } else if (!kind.empty()) {
+            // a slur, tie, stem, beam, articulation, dynamic...
+            clipboard(false);
+            separator(menu);
+            item(menu, "flip");
+            look();
+        } else {
+            items(menu, { "paste", "select-all" });
+            separator(menu);
+            items(menu, { "append-measures", "insert-measures" });
+            separator(menu);
+            items(menu, { "style", "page-settings", "score-properties" });
+            separator(menu);
+            submenu(menu, wxT("S&how"), wxT("View/Show"));
+        }
+        if (menu.GetMenuItemCount() > 0) {
+            m_canvas->PopupMenu(&menu, at);
+        }
+        updateStatus();
+    }
+
+    //! Edits the selected text or lyric (Edit Text, F2), as a double click on it does
+    void editSelectedText()
+    {
+        const std::vector<noqt::PageRect> rects = m_doc->selectionRects();
+        if (rects.empty()) {
+            return;
+        }
+        const noqt::PageRect& r = rects.front();
+        m_doc->editTextAt(r.page, r.x + r.width / 2, r.y + r.height / 2);
+        afterChange(false);
     }
 
     void startLyrics()
@@ -2238,6 +3544,7 @@ private:
         m_doc = std::move(doc);
         applyShown();
         m_path.clear(); // File > Save asks for a name
+        forgetPlayback();
         m_canvas->setDocument(m_doc.get());
         m_properties->setDocument(m_doc.get());
         updateTitle();
@@ -2289,6 +3596,17 @@ private:
         updateStatus();
     }
 
+    void OnIdle(wxIdleEvent& event)
+    {
+        updateTextFormat();
+        updatePlayer();
+        if (m_focusPaletteSearch) {
+            m_focusPaletteSearch = false;
+            m_palettes->focusSearch();
+        }
+        event.Skip();
+    }
+
     void OnCloseWindow(wxCloseEvent& event)
     {
         if (event.CanVeto() && !confirmDiscard()) {
@@ -2310,6 +3628,8 @@ private:
         m_canvas->onShortcut = nullptr;
         m_canvas->onTextKey = nullptr;
         m_canvas->onSelectionChanged = nullptr;
+        m_canvas->onEdited = nullptr;
+        m_canvas->onContextMenu = nullptr;
         m_properties->onChanged = nullptr;
         m_properties->onDone = nullptr;
         m_properties->setDocument(nullptr);
@@ -2336,6 +3656,9 @@ private:
                 first += wxT("    Note input: ") + fromUtf8(m_doc->inputStateDescription());
             } else if (m_doc->hasSelection()) {
                 first += wxT("    Selected: ") + fromUtf8(m_doc->selectionDescription());
+                if (!m_doc->handles().empty()) {
+                    first += wxT("  (drag the squares; the arrows move the filled one, Tab picks another)");
+                }
             }
             SetStatusText(first, 0);
             SetStatusText(wxString::Format(wxT("%d measures, %d staves"), static_cast<int>(m_doc->measureCount()),
@@ -2409,6 +3732,8 @@ private:
     bool m_playWhileEditing = true;
     bool m_justIntonation = true;
     bool m_autoVerseNumbers = true;
+    bool m_shiftSpaceBack = true;       // in lyrics, Shift+Space: the previous note (else as Space)
+    bool m_followSoprano = false;       // note input follows the soprano's rhythm (not remembered)
     bool m_showInvisible = true;
     wxAuiManager m_aui;
     wxString m_savedLayout;
@@ -2418,17 +3743,43 @@ private:
     noqt::SlidesOptions m_slides;  // as last used
     int m_slidesSize = SlidesDialog::Wide;
     PropertiesPanel* m_properties = nullptr;
-    wxPanel* m_propertiesPane = nullptr;
-    wxPanel* m_propertiesStrip = nullptr;
-    wxButton* m_stripButton = nullptr;
+    PalettePanel* m_palettes = nullptr;
+    Side m_palettesSide;
+    Side m_propertiesSide;
+    bool m_focusPaletteSearch = false;
+    size_t m_textSignature = 0;
+    wxString m_shownFont, m_shownSize;
+    bool m_refreshTextBoxes = true;
+    noqt::TextFormat m_textFormat;  // as of the last idle time
+    wxChoice* m_textStyleChoice = nullptr;
+    wxComboBox* m_fontCombo = nullptr;
+    wxComboBox* m_fontSizeCombo = nullptr;
+    wxSlider* m_positionSlider = nullptr;
+    wxStaticText* m_positionText = nullptr;
+    wxComboBox* m_tempoCombo = nullptr;
+    wxSlider* m_volumeSlider = nullptr;
+    size_t m_playbackRevision = 0;  // of the score m_playback is of
+    size_t m_positionSignature = 0;
+    double m_playFrom = 0.0, m_playLead = 0.0, m_playSpeed = 1.0; // of what is playing
+    double m_speed = 1.0;
+    double m_loopStart = 0.0, m_loopEnd = 0.0;
+    bool m_loop = false;
+    bool m_metronome = false;
+    bool m_countIn = false;
+    bool m_paused = false;          // or a place to play from was chosen
+    double m_pausedAt = 0.0;
+    size_t m_pausedSelection = 0;
+    bool m_seeking = false;         // the slider is being moved
+    bool m_volumeMoved = false;
+    int m_volume = 100;
+    wxTimer m_playerTimer;
+    std::vector<ToolBar> m_bars;
     bool m_showFormatting = true;
     bool m_showFrames = true;
     noqt::SplitMeasuresOptions m_split; // as last used
     bool m_splitAsked = false;
     wxTimer m_playTimer;
     ScoreCanvas* m_canvas = nullptr;
-    wxToolBar* m_standardBar = nullptr;
-    wxToolBar* m_noteInputBar = nullptr;
     wxComboBox* m_zoomCombo = nullptr;
     std::unique_ptr<noqt::Document> m_doc;
     wxString m_path;
@@ -2446,6 +3797,17 @@ BEGIN_EVENT_TABLE(MainFrame, wxFrame)
     EVT_COMBOBOX(ID_ZOOM_COMBO, MainFrame::OnZoomSelected)
     EVT_TEXT_ENTER(ID_ZOOM_COMBO, MainFrame::OnZoomEntered)
     EVT_TIMER(ID_PLAY_TIMER, MainFrame::OnPlayTimer)
+    EVT_TIMER(ID_PLAYER_TIMER, MainFrame::OnPlayerTimer)
+    EVT_SLIDER(ID_POSITION, MainFrame::OnPositionSlider)
+    EVT_SLIDER(ID_VOLUME, MainFrame::OnVolumeSlider)
+    EVT_COMBOBOX(ID_TEMPO, MainFrame::OnTempoSelected)
+    EVT_TEXT_ENTER(ID_TEMPO, MainFrame::OnTempoEntered)
+    EVT_CHOICE(ID_TEXT_STYLE, MainFrame::OnTextStyle)
+    EVT_COMBOBOX(ID_FONT, MainFrame::OnFontSelected)
+    EVT_TEXT_ENTER(ID_FONT, MainFrame::OnFontEntered)
+    EVT_COMBOBOX(ID_FONT_SIZE, MainFrame::OnFontSizeSelected)
+    EVT_TEXT_ENTER(ID_FONT_SIZE, MainFrame::OnFontSizeEntered)
+    EVT_IDLE(MainFrame::OnIdle)
 END_EVENT_TABLE()
 
 // --- App -------------------------------------------------------------------

@@ -364,6 +364,81 @@ bool noqt::Document::textCursorRect(PageRect& rect) const
     return true;
 }
 
+// --- The mouse in the text ------------------------------------------------------------
+
+static void moveTextCursor(MasterScore* score, TextBase* text, size_t pageIdx, double x, double y, bool extend)
+{
+    const PointF page = score->pages().at(pageIdx)->pos();
+    // TextCursor::set() wants a point in the text, not under the last line's baseline
+    const RectF box = text->ldata()->bbox();
+    const PointF origin = text->canvasPos();
+    const double e = 0.01;
+    const double bottom = text->ldata()->blocks.empty() ? box.bottom() : text->ldata()->blocks.back().y();
+    const double px = std::min(std::max(page.x() + x - origin.x(), box.left() + e), box.right() - e);
+    const double py = std::max(std::min(page.y() + y - origin.y(), std::min(bottom, box.bottom()) - e), box.top() + e);
+    text->cursor()->set(origin + PointF(px, py), extend ? TextCursor::MoveMode::KeepAnchor : TextCursor::MoveMode::MoveAnchor);
+}
+
+bool noqt::Document::textClick(size_t page, double x, double y, bool extend)
+{
+    TextBase* text = m->editedText();
+    if (!text || page != pageIndex(m->score, pageOf(text))) {
+        return false;
+    }
+    const double margin = m->score->style().spatium() * 0.5;
+    if (!text->pageBoundingRect().adjusted(-margin, -margin, margin, margin).contains(PointF(x, y))) {
+        return false;
+    }
+    moveTextCursor(m->score, text, page, x, y, extend);
+    return true;
+}
+
+void noqt::Document::textDrag(size_t page, double x, double y)
+{
+    TextBase* text = m->editedText();
+    if (text && page == pageIndex(m->score, pageOf(text))) {
+        moveTextCursor(m->score, text, page, x, y, true);
+    }
+}
+
+void noqt::Document::textSelectWord()
+{
+    if (TextBase* text = m->editedText()) {
+        text->cursor()->selectWord();
+        text->cursor()->updateCursorFormat();
+    }
+}
+
+void noqt::Document::textSelectAll()
+{
+    if (TextBase* text = m->editedText()) {
+        text->selectAll(text->cursor());
+    }
+}
+
+std::vector<noqt::PageRect> noqt::Document::textSelectionRects() const
+{
+    // as EditModeRenderer::drawTextBase
+    std::vector<PageRect> rects;
+    const TextBase* text = m->editedText();
+    const size_t page = text ? pageIndex(m->score, pageOf(text)) : SIZE_MAX;
+    if (page == SIZE_MAX || !text->cursor()->hasSelection()) {
+        return rects;
+    }
+    const TextCursor* cursor = text->cursor();
+    size_t r1 = cursor->selectLine(), r2 = cursor->row(), c1 = cursor->selectColumn(), c2 = cursor->column();
+    TextBase::sort(r1, c1, r2, c2);
+    const std::vector<TextBlock>& blocks = text->ldata()->blocks;
+    for (size_t row = r1; row <= r2 && row < blocks.size(); ++row) {
+        const TextBlock& t = blocks[row];
+        const int from = row == r1 ? static_cast<int>(c1) : 0;
+        const int to = row == r2 ? static_cast<int>(c2) : static_cast<int>(t.columns());
+        const RectF r = t.boundingRect(from, to, text).translated(0.0, t.y()).translated(text->pagePos());
+        rects.push_back({ page, r.x(), r.y(), r.width(), r.height() });
+    }
+    return rects;
+}
+
 // --- Lyrics navigation ------------------------------------------------------------
 
 namespace {

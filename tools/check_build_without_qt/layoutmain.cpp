@@ -203,7 +203,7 @@ int main(int argc, char** argv)
 
     // The notes as the composer plays them: start, duration (s), MIDI pitch, staff, voice
     if (!playbackPath.empty()) {
-        const noqt::Playback pb = doc->playback(true);
+        const noqt::Playback pb = doc->playback();
         std::ofstream f(playbackPath);
         for (const noqt::PlayNote& n : pb.notes) {
             f << n.start << " " << n.duration << " " << n.pitch << " " << n.staff << " " << n.voice << "\n";

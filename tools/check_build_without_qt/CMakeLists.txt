@@ -92,10 +92,13 @@ add_library(noqt_engine STATIC
     noqtengine.h
     documentimpl.h
     textediting.cpp
+    textformat.cpp
+    handles.cpp
     scoreediting.cpp
     properties.cpp
     styles.cpp
     addnotation.cpp
+    notationpalette.cpp
     slides.cpp
     renderstats.h
     stdfilesystem.cpp
@@ -187,6 +190,7 @@ if (WX_CONFIG)
 
     add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h
         composer/propertiespanel.cpp composer/propertiespanel.h
+        composer/palettepanel.cpp composer/palettepanel.h composer/toolbaricons.cpp composer/toolbaricons.h
         composer/exportdialog.cpp composer/exportdialog.h composer/slidesdialog.cpp composer/slidesdialog.h
         composer/styledialog.cpp composer/styledialog.h composer/scorepropertiesdialog.cpp composer/scorepropertiesdialog.h
         composer/splitmeasuresdialog.cpp composer/splitmeasuresdialog.h

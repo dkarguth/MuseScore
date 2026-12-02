@@ -5762,7 +5762,10 @@ void Score::cmdDoubleStem()
                 acc->undoChangeProperty(Pid::VISIBLE, visible);
             }
         };
-        setHeadVisible(upNote, false);
+        // Notes without stems (whole notes, breves) have nothing to show doubled: both heads
+        // stay, and layout puts them side by side.
+        const bool stemless = !orig->chord()->durationType().hasStem();
+        setHeadVisible(upNote, stemless);
         setHeadVisible(downNote, true);
 
         if (Tie* t = orig->tieFor(); t && !t->isPartialTie() && t->endNote()) {

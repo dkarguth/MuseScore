@@ -217,12 +217,42 @@ struct PlayPosition {
     PageRect cursor;    // width 0: a vertical line
 };
 
+//! A beat, for a metronome and to tell where the music is
+struct PlayBeat {
+    double time = 0.0;
+    double duration = 0.0;
+    int measure = 1;    // its number, from 1
+    int beat = 1;       // in the measure, from 1
+};
+
 //! The score as it sounds: repeats played out, the tempo marks applied
 struct Playback {
     std::vector<PlayNote> notes;
     std::vector<PlayPosition> positions; // in time order
+    std::vector<PlayBeat> beats;         // in time order
     double length = 0.0;
+    double start = 0.0;     // where the selection starts (the first time it is played); 0 without one
+    double rangeEnd = 0.0;  // where a range selection ends; 0: no range
 };
+
+//! How the edited text, or the selected ones, are formatted: for a text toolbar
+struct TextFormat {
+    bool available = false;     // false: no text is selected
+    std::string font;           // empty: not the same for all
+    double size = 0.0;          // points; 0: not the same for all
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool strike = false;
+    bool subscript = false;
+    bool superscript = false;
+    int align = -1;             // 0 left, 1 center, 2 right; -1: not the same for all
+    bool frame = false;
+    int style = -1;             // index into textStyles(); -1: not the same for all, or another
+    std::string color = "#000000";
+};
+//! The names of the text styles a text can have
+std::vector<std::string> textStyles();
 
 //! How exportPng() draws a page
 struct PictureOptions {
@@ -292,8 +322,20 @@ struct Addable {
     std::string id;
     std::string menu;           // the submenu
     std::string label;
+    bool inMenu = true;         // or only in the palette
 };
 std::vector<Addable> addables();
+
+//! The palette, as MuseScore's: sections of cells, each with something to add
+struct PaletteSection {
+    std::string name;
+    int cellWidth = 40;         // pixels, at least
+    int cellHeight = 36;
+    std::vector<std::string> cells;     // ids of addables()
+};
+const std::vector<PaletteSection>& paletteSections();
+//! Draws a cell's contents as 8-bit coverage (0: nothing there), width x height
+void renderPaletteCell(const PaletteSection& section, const std::string& id, int width, int height, std::vector<uint8_t>& coverage);
 
 //! The pages of a style dialog, for Document::styleProperties()
 std::vector<std::string> stylePages();
@@ -330,6 +372,10 @@ public:
     bool hasSelection() const;
     std::vector<PageRect> selectionRects() const;
     std::string selectionDescription() const;
+    //! What is selected, for a context menu: "" (nothing), "range", "list" (several), or one
+    //! element's kind: "Note", "Rest", "Slur", "Tie", "Stem", "Beam", "Lyrics", "Text" (other
+    //! texts), or its type name ("Fermata", "Dynamic"...)
+    std::string selectionKind() const;
     //! Tells selections apart (e.g. two notes of the same pitch); 0: not a single element
     uintptr_t selectionId() const;
 
@@ -355,6 +401,12 @@ public:
     bool deleteSelectedMeasures();
 
     bool isNoteInputMode() const;
+    //! Note input that follows the soprano: notes and rests entered anywhere but the top
+    //! staff's voice 1 take the duration of the soprano (that voice) where they go, and
+    //! its ties and slurs, so only the pitches need typing. Off at first; a way of
+    //! entering, not saved in the score.
+    void setFollowSoprano(bool on);
+    bool followSoprano() const;
     InputCursor inputCursor() const;
     //! e.g. "Quarter, voice 1, sharp"
     std::string inputStateDescription() const;
@@ -365,7 +417,41 @@ public:
     bool canAdd(const std::string& id) const;
     //! Adds it to the selection (a text is then edited); false (see takeMessage()) if it can't be
     bool add(const std::string& id);
+    //! Adds it where it is dropped (engraving units, page coordinates)
+    bool addAt(const std::string& id, size_t page, double x, double y);
     bool addTimeSignature(int numerator, int denominator);
+
+    // --- Handles: the shape of a slur or tie, a stem's length, a beam's height ---
+
+    //! As MuseScore's edit mode: when one slur, tie, stem or beam is selected, the
+    //! squares to drag. A slur or tie has its ends, two curve points, the
+    //! shoulder and the middle (moving it all); a stem its end; a beam its ends and middle.
+    //! A stem under a beam has none: the beam sets its length.
+    struct Handle {
+        size_t page = 0;
+        double x = 0.0;     // its center, page coordinates
+        double y = 0.0;
+        bool current = false; // the one the arrow keys move
+    };
+    std::vector<Handle> handles() const;
+    //! The handle within tolerance of a page position; -1: none
+    int handleAt(size_t page, double x, double y, double tolerance) const;
+    //! Starts dragging a handle (-1: the selected element itself: a slur or tie
+    //! moves, a stem's end or a beam moves); false if there is nothing to drag
+    bool startHandleDrag(size_t page, double x, double y, int handle);
+    void dragHandle(size_t page, double x, double y);
+    //! Ends the drag: one undoable step
+    void endHandleDrag();
+    bool isDraggingHandle() const;
+    //! Keys while a slur, tie, stem or beam is selected, as in MuseScore: the arrows
+    //! move the current handle 0.1 staff space (Ctrl: 1, Alt: 0.01); Shift+Left and
+    //! Shift+Right move a slur's end to the previous or next note (with Ctrl: measure);
+    //! Tab and Shift+Tab choose the handle; Home puts it back. False if the key doesn't apply.
+    enum class HandleKey { Left, Right, Up, Down, NextHandle, PrevHandle, Home };
+    bool handleKey(HandleKey key, bool shift, bool ctrl, bool alt);
+    //! The selected elements' shape and position as the layout makes them (Ctrl+R)
+    bool canResetShapes() const;
+    bool resetShapes();
 
     // --- Properties of the selection ---
 
@@ -433,6 +519,28 @@ public:
     //! Typed characters, inserted at the cursor
     bool insertText(const std::string& utf8);
     bool lyricsMove(LyricsMove move);
+    //! In the edited text: puts the cursor at a page position (extend: selects up to
+    //! there). False if that isn't in the text.
+    bool textClick(size_t page, double x, double y, bool extend);
+    //! The mouse dragged: selects up to there, or as near as the text goes
+    void textDrag(size_t page, double x, double y);
+    void textSelectWord();
+    void textSelectAll();
+    //! The selected part of the edited text
+    std::vector<PageRect> textSelectionRects() const;
+
+    //! Of the edited text (its selected part, or what is typed next), or of the selected texts
+    TextFormat textFormat() const;
+    enum class TextToggle { Bold, Italic, Underline, Strike, Subscript, Superscript, Frame };
+    bool toggleTextFormat(TextToggle what);
+    bool setTextFont(const std::string& family);
+    bool setTextSize(double points);
+    bool setTextAlign(int align);               // as TextFormat::align
+    bool setTextColor(const std::string& color); // #rrggbb
+    bool setTextStyle(int style);
+    //! The text style's own look again
+    bool clearTextFormat();
+
     //! Ends editing; an empty text is removed
     void endEditText();
     //! The text cursor, a thin rectangle; false when not editing
@@ -440,8 +548,10 @@ public:
 
     // --- Playback ---
 
-    //! The score from the selection (or the start, if nothing is selected / fromStart)
-    Playback playback(bool fromStart) const;
+    //! The whole score
+    Playback playback() const;
+    //! Where the selection starts, in the same time; 0 without one
+    double selectionTime() const;
     //! The pitches of the selected notes' chords, to sound them while editing
     //! (empty for a range or rests)
     std::vector<int> selectedPitches() const;

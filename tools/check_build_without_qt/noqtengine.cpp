@@ -352,6 +352,10 @@ bool noqt::initEngine(const EngineOptions& options, std::string& error, EngineIn
     DefaultStyle::instance()->init(io::path_t(), io::path_t(), SizeF(210.0 / INCH, 297.0 / INCH));
     StaffType::initStaffTypes(Color::BLACK);
     Drumset::initDrumset();
+    // moving a handle with the arrows, as EngravingModule::onInit (in staff spaces)
+    MScore::setNudgeStep(0.1);
+    MScore::setNudgeStep10(1.0);  // Ctrl
+    MScore::setNudgeStep50(0.01); // Alt
     // Without these, a score's instrument order loses entries when it is saved
     if (!loadInstrumentTemplates(":/engraving/instruments/instruments.xml")
         || !loadInstrumentTemplates(":/engraving/instruments/orders.xml")) {
@@ -836,6 +840,11 @@ std::string noqt::Document::selectionDescription() const
         return n ? std::to_string(n) + " elements" : std::string();
     }
     std::string d = e->typeName();
+    if (e->isSlurSegment()) {
+        d = "Slur"; // (one piece of it, but people see a slur)
+    } else if (e->isTieSegment()) {
+        d = "Tie";
+    }
     if (e->isNote()) {
         // plain letters: Windows 2000 and XP fonts lack the accidentals
         String name = toNote(e)->tpcUserName(false, true);
@@ -938,6 +947,217 @@ public:
 //! its last; else from the first selected chord to the last, or to the next one.
 //! (MuseScore then lets you drag the end of a single new slur; here it stays on
 //! the next chord.) The last slur added, or none.
+// --- Following the soprano in note input (Document::setFollowSoprano) ---
+
+//! The soprano's chord or rest (top staff, voice 1) where the next note goes, when
+//! input is elsewhere and one starts there; not in a tuplet (its duration is no note value)
+ChordRest* sopranoAtInput(MasterScore* score)
+{
+    const InputState& is = score->inputState();
+    if (!is.noteEntryMode() || !is.segment() || is.track() == muse::nidx || is.track() == 0) {
+        return nullptr;
+    }
+    Segment* segment = score->tick2segment(is.tick(), true, SegmentType::ChordRest);
+    EngravingItem* e = segment ? segment->element(0) : nullptr;
+    if (!e || !e->isChordRest() || toChordRest(e)->tuplet()) {
+        return nullptr;
+    }
+    ChordRest* cr = toChordRest(e);
+    const TDuration d = cr->durationType();
+    if (!d.isValid() || d.isZero() || d.type() == DurationType::V_MEASURE) {
+        return nullptr;
+    }
+    return cr;
+}
+
+//! The chord or rest of a track at a tick, if one starts there
+ChordRest* chordRestAt(MasterScore* score, const Fraction& tick, track_idx_t track)
+{
+    Segment* segment = score->tick2segment(tick, true, SegmentType::ChordRest);
+    EngravingItem* e = segment ? segment->element(track) : nullptr;
+    return e && e->isChordRest() ? toChordRest(e) : nullptr;
+}
+
+//! After a note was entered where the soprano's chord is: the soprano's slurs that
+//! end there, from the same place in the entered voice
+void followSopranoSlurs(MasterScore* score, const ChordRest* soprano, track_idx_t track)
+{
+    ChordRest* end = chordRestAt(score, soprano->tick(), track);
+    if (!end || !end->isChord()) {
+        return;
+    }
+    std::vector<ChordRest*> starts;
+    for (const auto& p : score->spanner()) {
+        const Spanner* sp = p.second;
+        if (sp->isSlur() && sp->track() == 0 && sp->track2() == 0 && sp->tick2() == soprano->tick() && sp->tick() < sp->tick2()) {
+            ChordRest* start = chordRestAt(score, sp->tick(), track);
+            if (start && start->isChord() && !start->slur(end)) {
+                starts.push_back(start);
+            }
+        }
+    }
+    if (starts.empty()) {
+        return;
+    }
+    score->startCmd(TranslatableString("undoableAction", "Add slur"));
+    for (ChordRest* start : starts) {
+        score->addSlur(start, end, nullptr);
+    }
+    score->endCmd();
+}
+
+//! Enters a note or rest (enter) following the soprano: its duration first, then its
+//! ties (the entered notes again, tied, as long as the soprano holds) and slurs
+bool enterFollowingSoprano(MasterScore* score, const std::function<void()>& enter)
+{
+    InputState& is = score->inputState();
+    ChordRest* soprano = sopranoAtInput(score);
+    if (!soprano) {
+        return false;
+    }
+    const track_idx_t track = is.track();
+    const auto before = score->undoStack()->currentIndex();
+    is.setDuration(soprano->durationType());
+    enter();
+    if (score->undoStack()->currentIndex() == before) {
+        return true; // (nothing entered)
+    }
+    followSopranoSlurs(score, soprano, track);
+    for (int guard = 0; guard < 64 && soprano->isChord(); ++guard) {
+        const Note* top = toChord(soprano)->upNote();
+        const Tie* tie = top ? top->tieFor() : nullptr;
+        const Note* tiedTo = tie ? tie->endNote() : nullptr;
+        ChordRest* next = tiedTo ? tiedTo->chord() : nullptr;
+        ChordRest* entered = chordRestAt(score, soprano->tick(), track);
+        if (!next || next->tuplet() || next->tick() != is.tick() || !entered || !entered->isChord()) {
+            break;
+        }
+        is.setDuration(next->durationType());
+        score->cmdAddTie(); // in note input: the entered notes again, tied (its own command)
+        soprano = next;
+        followSopranoSlurs(score, soprano, track);
+    }
+    return true;
+}
+
+//! A slur from one chord to another of as many notes: a slur for each pair of notes
+//! instead of one for the chords, the top one above and the bottom one below. Each
+//! middle one faces the way of the outer note it is nearer (above when as near to
+//! both). MuseScore's slurs belong to chords, drawn by its outer notes, so a middle
+//! one is drawn as the outer one is and moved onto its notes (as one moved by hand).
+void slurChordNotes(MasterScore* score, Slur* slur)
+{
+    ChordRest* startCR = slur->startCR();
+    ChordRest* endCR = slur->endCR();
+    if (!startCR || !endCR || startCR == endCR || !startCR->isChord() || !endCR->isChord()) {
+        return;
+    }
+    Chord* start = toChord(startCR);
+    Chord* end = toChord(endCR);
+    const size_t n = start->notes().size(); // low to high
+    if (n < 2 || end->notes().size() != n) {
+        return;
+    }
+    auto setDirection = [](Slur* s, DirectionV d) {
+        s->undoChangeProperty(Pid::SLUR_DIRECTION, PropertyValue::fromValue<DirectionV>(d));
+    };
+    setDirection(slur, DirectionV::UP); // the top notes
+    Slur* bottom = score->addSlur(start, end, nullptr);
+    if (!bottom) {
+        return;
+    }
+    setDirection(bottom, DirectionV::DOWN);
+
+    struct Middle {
+        Slur* slur;
+        Slur* outer; // the top or bottom one it is drawn like
+        DirectionV direction;
+        Note* startNote;
+        Note* endNote;
+    };
+    std::vector<Middle> middles;
+    const Note* top = start->upNote();
+    const Note* low = start->downNote();
+    for (size_t i = 1; i + 1 < n; ++i) {
+        Note* note = start->notes().at(i);
+        // lines count down the staff: the distance to each outer note
+        const int toTop = note->line() - top->line();
+        const int toBottom = low->line() - note->line();
+        const DirectionV direction = toTop <= toBottom ? DirectionV::UP : DirectionV::DOWN;
+        Slur* s = score->addSlur(start, end, nullptr);
+        if (!s) {
+            continue;
+        }
+        setDirection(s, direction);
+        middles.push_back({ s, direction == DirectionV::UP ? slur : bottom, direction, note, end->notes().at(i) });
+    }
+    if (middles.empty()) {
+        return;
+    }
+
+    // Placed by hand: placed automatically, they would be moved off the outer notes they pass
+    for (const Middle& m : middles) {
+        for (SpannerSegment* segment : m.slur->spannerSegments()) {
+            segment->undoChangeProperty(Pid::AUTOPLACE, false);
+        }
+    }
+    // Each end where the outer slur's is, as far from it as its note is from the outer
+    // note, with the outer one's curve a little flatter (it passes between the notes).
+    // A change of the offsets also changes where layout starts from: corrected until
+    // it is there.
+    const double CURVE = 0.6;
+    auto grip = [](const SpannerSegment* s, Grip g) {
+        return toSlurSegment(s)->gripsPositions().at(static_cast<size_t>(g));
+    };
+    auto move = [](SpannerSegment* s, Pid pid, const PointF& by) {
+        s->undoChangeProperty(pid, s->getProperty(pid).value<PointF>() + by);
+    };
+    for (int pass = 0; pass < 6; ++pass) {
+        score->setLayoutAll();
+        score->update();
+        double worst = 0.0;
+        for (const Middle& m : middles) {
+            const bool up = m.direction == DirectionV::UP;
+            const Note* startAnchor = up ? start->upNote() : start->downNote();
+            const Note* endAnchor = up ? end->upNote() : end->downNote();
+            const PointF noteStart(0.0, m.startNote->pagePos().y() - startAnchor->pagePos().y());
+            const PointF noteEnd(0.0, m.endNote->pagePos().y() - endAnchor->pagePos().y());
+            const std::vector<SpannerSegment*>& segments = m.slur->spannerSegments();
+            const std::vector<SpannerSegment*>& outer = m.outer->spannerSegments();
+            if (segments.empty() || segments.size() != outer.size()) {
+                continue;
+            }
+            // where each grip of each piece should be
+            for (size_t i = 0; i < segments.size(); ++i) {
+                const PointF shiftStart = i == 0 ? noteStart : PointF();
+                const PointF shiftEnd = i + 1 == segments.size() ? noteEnd : PointF();
+                const PointF outerStart = grip(outer[i], Grip::START);
+                const PointF outerEnd = grip(outer[i], Grip::END);
+                const PointF wantStart = outerStart + shiftStart;
+                const PointF wantEnd = outerEnd + shiftEnd;
+                const std::pair<Grip, Pid> grips[] = {
+                    { Grip::START, Pid::SLUR_UOFF1 }, { Grip::BEZIER1, Pid::SLUR_UOFF2 },
+                    { Grip::BEZIER2, Pid::SLUR_UOFF3 }, { Grip::END, Pid::SLUR_UOFF4 },
+                };
+                for (int g = 0; g < 4; ++g) {
+                    const double t = g / 3.0;
+                    const PointF chordLine = outerStart * (1.0 - t) + outerEnd * t;
+                    const PointF height = grip(outer[i], grips[g].first) - chordLine;
+                    const PointF want = wantStart * (1.0 - t) + wantEnd * t + height * ((g == 0 || g == 3) ? 1.0 : CURVE);
+                    const PointF fix = want - grip(segments[i], grips[g].first);
+                    worst = std::max(worst, std::max(std::abs(fix.x()), std::abs(fix.y())));
+                    if (std::abs(fix.x()) > 0.01 || std::abs(fix.y()) > 0.01) {
+                        move(segments[i], grips[g].second, fix);
+                    }
+                }
+            }
+        }
+        if (worst < 0.5) { // engraving units: 1/2400 inch
+            break;
+        }
+    }
+}
+
 Slur* addSlurs(MasterScore* score)
 {
     const Selection& sel = score->selection();
@@ -985,6 +1205,9 @@ Slur* addSlurs(MasterScore* score)
         const Slur* existing = span.first->slur(span.second);
         if (!existing || existing->slurDirection() != DirectionV::AUTO) {
             added = score->addSlur(span.first, span.second, nullptr);
+            if (added) {
+                slurChordNotes(score, added);
+            }
         }
     }
     return added;
@@ -1293,7 +1516,10 @@ bool noqt::Document::execute(Command command)
         break;
     case Command::Rest:
         if (is.noteEntryMode()) {
-            score->cmdEnterRest(is.duration()); // starts its own undoable command
+            // (cmdEnterRest starts its own undoable command)
+            if (!m->followSoprano || !enterFollowingSoprano(score, [&]() { score->cmdEnterRest(is.duration()); })) {
+                score->cmdEnterRest(is.duration());
+            }
         } else {
             undoable("Enter rest", [&]() { score->padToggle(Pad::REST); });
         }
@@ -1440,7 +1666,10 @@ bool noqt::Document::execute(Command command)
             if (!score->resolveNoteInputParams(step, chord, params)) {
                 return false;
             }
-            undoable(chord ? "Add note to chord" : "Enter note", [&]() { score->cmdAddPitch(params, chord, false); });
+            auto enter = [&]() { undoable(chord ? "Add note to chord" : "Enter note", [&]() { score->cmdAddPitch(params, chord, false); }); };
+            if (chord || !m->followSoprano || !enterFollowingSoprano(score, enter)) {
+                enter();
+            }
         }
         break;
     }
@@ -1596,33 +1825,87 @@ noqt::InputStatus noqt::Document::inputStatus() const
     return status;
 }
 
-noqt::Playback noqt::Document::playback(bool fromStart) const
+namespace {
+//! Where a measure starts in its time signature: a pickup's, or the second part of a
+//! split measure's, isn't at its first beat
+Fraction offsetInMeasure(const Measure* measure)
+{
+    const Fraction nominal = measure->timesig();
+    if (measure->ticks() >= nominal) {
+        return Fraction(0, 1);
+    }
+    const Measure* prev = measure->prevMeasure();
+    if (!prev) {
+        return nominal - measure->ticks();
+    }
+    if (prev->ticks() < prev->timesig() && prev->timesig() == nominal) {
+        const Fraction before = offsetInMeasure(prev) + prev->ticks();
+        if (before + measure->ticks() <= nominal) {
+            return before;
+        }
+    }
+    return Fraction(0, 1);
+}
+
+void addBeats(noqt::Playback& pb, const RepeatList& repeats, const Measure* measure, int offset)
+{
+    const Fraction sig = measure->timesig();
+    const int beatTicks = TimeSigFrac(sig.numerator(), sig.denominator()).beatTicks();
+    if (beatTicks <= 0) {
+        return;
+    }
+    const int into = offsetInMeasure(measure).ticks();
+    const int start = measure->tick().ticks() + offset;
+    const int end = start + measure->ticks().ticks();
+    for (int tick = start + (beatTicks - into % beatTicks) % beatTicks; tick < end; tick += beatTicks) {
+        noqt::PlayBeat b;
+        b.time = repeats.utick2utime(tick);
+        b.duration = repeats.utick2utime(tick + beatTicks) - b.time;
+        b.measure = measure->no() + 1;
+        b.beat = (into + tick - start) / beatTicks + 1;
+        pb.beats.push_back(b);
+    }
+}
+
+//! The first time a tick is played
+double timeOfTick(const RepeatList& repeats, int tick, bool end)
+{
+    for (const RepeatSegment* rs : repeats) {
+        if (end ? tick > rs->tick && tick <= rs->endTick() : tick >= rs->tick && tick < rs->endTick()) {
+            return repeats.utick2utime(tick + rs->utick - rs->tick);
+        }
+    }
+    return 0.0;
+}
+}
+
+double noqt::Document::selectionTime() const
+{
+    const Selection& sel = m->score->selection();
+    return sel.isNone() ? 0.0 : timeOfTick(m->score->repeatList(true), sel.tickStart().ticks(), false);
+}
+
+noqt::Playback noqt::Document::playback() const
 {
     Playback pb;
     MasterScore* score = m->score;
     const RepeatList& repeats = score->repeatList(true); // repeats played out
-
-    // Start: the first time the selection's tick is played
-    const int startTick = !fromStart && !score->selection().isNone() ? score->selection().tickStart().ticks() : 0;
-    int startUtick = 0;
-    for (const RepeatSegment* rs : repeats) {
-        if (startTick >= rs->tick && startTick < rs->endTick()) {
-            startUtick = startTick + rs->utick - rs->tick;
-            break;
+    pb.start = selectionTime();
+    if (score->selection().isRange()) {
+        pb.rangeEnd = timeOfTick(repeats, score->selection().tickEnd().ticks(), true);
+        if (pb.rangeEnd <= pb.start) {
+            pb.rangeEnd = 0.0; // (the end comes only after a jump back)
         }
     }
-    const double t0 = repeats.utick2utime(startUtick);
 
     for (const RepeatSegment* rs : repeats) {
         const int offset = rs->utick - rs->tick; // tick -> utick in this pass
         for (const Measure* measure : rs->measureList()) {
             const System* system = measure->system();
+            addBeats(pb, repeats, measure, offset);
             for (const Segment* seg = measure->first(SegmentType::ChordRest); seg; seg = seg->next(SegmentType::ChordRest)) {
                 const int utick = seg->tick().ticks() + offset;
-                if (utick < startUtick) {
-                    continue;
-                }
-                const double time = repeats.utick2utime(utick) - t0;
+                const double time = repeats.utick2utime(utick);
                 bool hasChordRest = false;
                 for (track_idx_t track = 0; track < score->ntracks(); ++track) {
                     const EngravingItem* e = seg->element(track);
@@ -1635,12 +1918,12 @@ noqt::Playback noqt::Document::playback(bool fromStart) const
                     }
                     for (const Note* note : toChord(e)->notes()) {
                         // tied notes sound once, from the first (unless playback starts in the tie)
-                        if (!note->play() || (note->tieBack() && utick > startUtick)) {
+                        if (!note->play() || (note->tieBack() && utick > rs->utick)) {
                             continue;
                         }
                         const Chord* last = note->lastTiedNote()->chord();
                         const int endTick = std::min(last->tick().ticks() + last->actualTicks().ticks(), rs->endTick());
-                        const double end = repeats.utick2utime(endTick + offset) - t0;
+                        const double end = repeats.utick2utime(endTick + offset);
                         PlayNote n;
                         n.start = time;
                         n.duration = std::max(0.0, end - time);
@@ -1794,8 +2077,10 @@ bool noqt::Document::undo()
     if (!canUndo()) {
         return false;
     }
+    mu::engraving::EngravingItem* shaped = m->handleElement();
     m->score->undoRedo(/*undo*/ true, nullptr);
     m->relayoutAfterUndo();
+    m->keepSelected(shaped);
     m->repaint();
     return true;
 }
@@ -1806,8 +2091,10 @@ bool noqt::Document::redo()
     if (!canRedo()) {
         return false;
     }
+    mu::engraving::EngravingItem* shaped = m->handleElement();
     m->score->undoRedo(/*undo*/ false, nullptr);
     m->relayoutAfterUndo();
+    m->keepSelected(shaped);
     m->repaint();
     return true;
 }
@@ -2150,4 +2437,42 @@ bool noqt::Document::deleteSelectedMeasures()
     }
     m->repaint();
     return true;
+}
+
+void noqt::Document::setFollowSoprano(bool on)
+{
+    m->followSoprano = on;
+}
+
+bool noqt::Document::followSoprano() const
+{
+    return m->followSoprano;
+}
+
+std::string noqt::Document::selectionKind() const
+{
+    const Selection& sel = m->score->selection();
+    if (sel.isNone()) {
+        return std::string();
+    }
+    if (sel.isRange()) {
+        return "range";
+    }
+    const EngravingItem* e = sel.element();
+    if (!e) {
+        return sel.elements().empty() ? std::string() : "list";
+    }
+    if (e->isSlurSegment()) {
+        return "Slur";
+    }
+    if (e->isTieSegment()) {
+        return "Tie";
+    }
+    if (e->isLyrics()) {
+        return "Lyrics";
+    }
+    if (e->isTextBase()) {
+        return "Text";
+    }
+    return e->typeName();
 }

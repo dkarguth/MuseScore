@@ -251,9 +251,126 @@ int main(int argc, char** argv)
             ok = doc->saveSlides(o, arg.substr(arg.find(':', 7) + 1), error);
         } else if (arg.rfind("add:", 0) == 0) {
             ok = doc->add(arg.substr(4));
+        } else if (arg.rfind("drop:", 0) == 0) {
+            // drop:ID:X:Y, on the first page
+            char id[100];
+            double x = 0, y = 0;
+            ok = std::sscanf(arg.c_str(), "drop:%99[^:]:%lf:%lf", id, &x, &y) == 3 && doc->addAt(id, 0, x, y);
+        } else if (arg == "format") {
+            const noqt::TextFormat f = doc->textFormat();
+            std::printf("T avail=%d font=%s size=%g b%d i%d u%d s%d sub%d sup%d align=%d frame=%d style=%s color=%s\n", f.available,
+                        f.font.c_str(), f.size, f.bold, f.italic, f.underline, f.strike, f.subscript, f.superscript, f.align, f.frame,
+                        f.style < 0 ? "?" : noqt::textStyles()[size_t(f.style)].c_str(), f.color.c_str());
+            ok = true;
+        } else if (arg.rfind("fmt:", 0) == 0) {
+            using T = noqt::Document::TextToggle;
+            static const std::map<std::string, T> TOGGLES = {
+                { "bold", T::Bold }, { "italic", T::Italic }, { "underline", T::Underline }, { "strike", T::Strike },
+                { "sub", T::Subscript }, { "sup", T::Superscript }, { "frame", T::Frame },
+            };
+            const std::string what = arg.substr(4), value = what.substr(what.find('=') + 1);
+            ok = TOGGLES.count(what) ? doc->toggleTextFormat(TOGGLES.at(what))
+                 : what.rfind("font=", 0) == 0 ? doc->setTextFont(value)
+                 : what.rfind("size=", 0) == 0 ? doc->setTextSize(std::atof(value.c_str()))
+                 : what.rfind("align=", 0) == 0 ? doc->setTextAlign(std::atoi(value.c_str()))
+                 : what.rfind("color=", 0) == 0 ? doc->setTextColor(value)
+                 : what.rfind("style=", 0) == 0 ? doc->setTextStyle(std::atoi(value.c_str()))
+                 : what == "clear" ? doc->clearTextFormat() : false;
+        } else if (arg == "text-all") {
+            doc->textSelectAll();
+            ok = !doc->textSelectionRects().empty();
+        } else if (arg.rfind("tclick:", 0) == 0) {
+            double x = 0, y = 0;
+            ok = std::sscanf(arg.c_str(), "tclick:%lf:%lf", &x, &y) == 2 && doc->textClick(0, x, y, false);
+        } else if (arg == "text-word") {
+            doc->textSelectWord();
+            ok = !doc->textSelectionRects().empty();
+            for (const noqt::PageRect& r : doc->textSelectionRects()) {
+                std::printf("R %zu %g %g %g %g\n", r.page, r.x, r.y, r.width, r.height);
+            }
+        } else if (arg.rfind("edit:", 0) == 0) {
+            double x = 0, y = 0;
+            ok = std::sscanf(arg.c_str(), "edit:%lf:%lf", &x, &y) == 2 && doc->editTextAt(0, x, y);
+        } else if (arg == "shift+left" || arg == "shift+right") {
+            ok = doc->textKey(arg == "shift+left" ? TK::Left : TK::Right, true, false);
+        } else if (arg == "beats") {
+            const noqt::Playback p = doc->playback();
+            for (const noqt::PlayBeat& b : p.beats) {
+                std::printf("B %.3f %d.%d\n", b.time, b.measure, b.beat);
+            }
+            std::printf("start %.3f end %.3f length %.3f\n", p.start, p.rangeEnd, p.length);
+            ok = true;
+        } else if (arg == "follow:on" || arg == "follow:off") {
+            doc->setFollowSoprano(arg == "follow:on");
+            ok = true;
+        } else if (arg == "handles") {
+            for (const noqt::Document::Handle& h : doc->handles()) {
+                std::printf("H %zu %.2f %.2f%s\n", h.page, h.x, h.y, h.current ? " current" : "");
+            }
+            ok = !doc->handles().empty();
+        } else if (arg.rfind("hdrag:", 0) == 0) {
+            // hdrag:HANDLE:DX:DY (engraving units; HANDLE -1: the element itself, from its middle), in 4 moves
+            int handle = 0;
+            double dx = 0, dy = 0;
+            ok = std::sscanf(arg.c_str(), "hdrag:%d:%lf:%lf", &handle, &dx, &dy) == 3;
+            const std::vector<noqt::Document::Handle> hs = doc->handles();
+            if (ok && !hs.empty()) {
+                size_t page = hs[0].page;
+                double x = 0, y = 0;
+                if (handle >= 0 && size_t(handle) < hs.size()) {
+                    x = hs[size_t(handle)].x;
+                    y = hs[size_t(handle)].y;
+                } else {
+                    const noqt::PageRect r = doc->selectionRects().at(0);
+                    x = r.x + r.width / 2;
+                    y = r.y + r.height / 2;
+                }
+                ok = doc->handleAt(page, x, y, 1.0) == (handle >= 0 ? handle : doc->handleAt(page, x, y, 1.0))
+                     && doc->startHandleDrag(page, x, y, handle);
+                for (int i = 1; ok && i <= 4; ++i) {
+                    doc->dragHandle(page, x + dx * i / 4, y + dy * i / 4);
+                }
+                doc->endHandleDrag();
+            } else {
+                ok = false;
+            }
+        } else if (arg.rfind("hkey:", 0) == 0) {
+            using HK = noqt::Document::HandleKey;
+            static const std::map<std::string, HK> KEYS = {
+                { "left", HK::Left }, { "right", HK::Right }, { "up", HK::Up }, { "down", HK::Down },
+                { "tab", HK::NextHandle }, { "backtab", HK::PrevHandle }, { "home", HK::Home },
+            };
+            const std::string rest = arg.substr(5), name = rest.substr(0, rest.find(':'));
+            ok = KEYS.count(name) && doc->handleKey(KEYS.at(name), rest.find(":shift") != std::string::npos,
+                                                     rest.find(":ctrl") != std::string::npos, rest.find(":alt") != std::string::npos);
+        } else if (arg == "reset-shapes") {
+            ok = doc->resetShapes();
+        } else if (arg.rfind("prop:", 0) == 0) {
+            for (const noqt::Property& p : doc->selectionProperties()) {
+                if (p.id == arg.substr(5)) {
+                    std::printf("P %s %g%s\n", p.id.c_str(), p.number, p.isDefault ? " (default)" : "");
+                }
+            }
+            ok = true;
+        } else if (arg == "rects") {
+            for (const noqt::PageRect& r : doc->selectionRects()) {
+                std::printf("R %zu %g %g %g %g\n", r.page, r.x, r.y, r.width, r.height);
+            }
+            ok = true;
         } else if (arg == "addables") {
             for (const noqt::Addable& a : noqt::addables()) {
                 std::printf("A %s\n", a.id.c_str());
+            }
+            for (const noqt::PaletteSection& s : noqt::paletteSections()) {
+                for (const std::string& id : s.cells) {
+                    std::vector<uint8_t> coverage;
+                    noqt::renderPaletteCell(s, id, s.cellWidth, s.cellHeight, coverage);
+                    int ink = 0;
+                    for (uint8_t c : coverage) {
+                        ink += c > 128;
+                    }
+                    std::printf("P %s %s %d\n", s.name.c_str(), id.c_str(), ink);
+                }
             }
             ok = true;
         } else if (arg.rfind("pick:", 0) == 0) {
@@ -262,6 +379,13 @@ int main(int argc, char** argv)
         } else if (arg.rfind("click:", 0) == 0) {
             double x = 0, y = 0;
             ok = std::sscanf(arg.c_str(), "click:%lf:%lf", &x, &y) == 2 && doc->selectAt(0, x, y);
+        } else if (arg.rfind("svgs:", 0) == 0) {
+            // every page, as PREFIX-N.svg
+            ok = true;
+            for (size_t p = 0; p < doc->pageCount(); ++p) {
+                RenderStats stats;
+                ok = doc->writeSvg(p, arg.substr(5) + "-" + std::to_string(p) + ".svg", stats) && ok;
+            }
         } else if (arg.rfind("svg:", 0) == 0) {
             RenderStats stats;
             ok = doc->writeSvg(0, arg.substr(4), stats);
@@ -285,7 +409,7 @@ int main(int argc, char** argv)
     }
 
     // The notes, in time order, as played
-    const noqt::Playback pb = doc->playback(true);
+    const noqt::Playback pb = doc->playback();
     std::printf("\n%zu notes:\n", pb.notes.size());
     for (const noqt::PlayNote& n : pb.notes) {
         std::printf("  %7.3fs %6.3fs  %-2s%d  staff %d voice %d\n", n.start, n.duration, NAMES[n.pitch % 12], n.pitch / 12 - 1,

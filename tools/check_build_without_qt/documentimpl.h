@@ -24,6 +24,7 @@
 //! The engine side of noqt::Document, shared by the files implementing it
 //! (noqtengine.cpp, textediting.cpp). Not for the UI, which only sees noqtengine.h.
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -48,7 +49,18 @@ struct noqt::Document::Impl {
 
     //! The text being edited (lyrics), as NotationInteraction's m_editData
     mu::engraving::EditData editData;
+    //! handles.cpp: the selected slur, tie, stem or beam being shaped, as
+    //! NotationInteraction's grip editing (with a view for the engine to call back)
+    struct HandleState;
+    mutable std::shared_ptr<HandleState> handleState;
+    //! The selected element with handles (its edit started), or null
+    mu::engraving::EngravingItem* handleElement() const;
+    //! After undo or redo: the slur, tie, stem or beam being shaped stays selected (undo
+    //! doesn't keep such a selection), if it is still in the score
+    void keepSelected(mu::engraving::EngravingItem* e);
+
     bool autoVerseNumbers = true;
+    bool followSoprano = false; // see Document::setFollowSoprano
     muse::String verseNumber;  // put in the edited lyric when its edit started, if any ("2. ")
 
     ~Impl() { delete score; }
@@ -73,6 +85,9 @@ struct noqt::Document::Impl {
 
     //! addnotation.cpp: applies an element to the selection, as a click in a palette does
     bool applyElement(mu::engraving::EngravingItem* element);
+
+    //! textformat.cpp: a change to the edited text, or the selected ones
+    bool formatTexts(const std::function<void(mu::engraving::TextBase*)>& change);
 
     //! styles.cpp: lays out and paints again; ends the command if it is this change's own
     void styleChanged(bool endCommand);
