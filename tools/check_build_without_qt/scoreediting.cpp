@@ -290,6 +290,17 @@ bool noqt::Document::splitMeasures(const SplitMeasuresOptions& o)
     MScore::setError(MsError::MS_NO_ERROR);
     const Fraction startTick = first->tick();
     const Fraction endTick = last->endTick();
+    const Fraction lastTick = last->tick();
+    // the staves selected, to select the first halves on them afterwards (as a layout break leaves its measure selected)
+    staff_idx_t staffStart = 0;
+    staff_idx_t staffEnd = score->nstaves();
+    if (score->selection().isRange()) {
+        staffStart = score->selection().staffStart();
+        staffEnd = score->selection().staffEnd();
+    } else if (const EngravingItem* e = score->selection().element()) {
+        staffStart = e->staffIdx();
+        staffEnd = staffStart + 1;
+    }
     SplitJoinMeasure::SplitOptions options;
     options.lineBreakBetween = o.systemBreak;
     options.excludeSecondFromCount = o.excludeSecondFromCount;
@@ -301,6 +312,13 @@ bool noqt::Document::splitMeasures(const SplitMeasuresOptions& o)
     MScore::setError(MsError::MS_NO_ERROR);
     if (count == 0) {
         return false;
+    }
+    // the first half selected: from the first measure to the last one's first half
+    Measure* firstHalf = score->tick2measure(startTick);
+    Measure* lastHalf = score->tick2measure(lastTick);
+    if (firstHalf && lastHalf && staffStart < staffEnd && staffEnd <= score->nstaves()) {
+        score->select(firstHalf, SelectType::SINGLE, staffStart);
+        score->select(lastHalf, SelectType::RANGE, staffEnd - 1);
     }
     m->repaint();
     return true;

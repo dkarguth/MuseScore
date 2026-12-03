@@ -74,6 +74,14 @@ void setText(wxControl* control, const wxString& text)
     }
 }
 
+//! "3/4" as 3 and 4; false if it isn't a fraction
+bool parseFraction(const std::string& text, long& numerator, long& denominator)
+{
+    const wxString s = fromUtf8(text);
+    return s.BeforeFirst(wxT('/')).Trim().Trim(false).ToLong(&numerator)
+           && s.AfterFirst(wxT('/')).Trim().Trim(false).ToLong(&denominator);
+}
+
 wxString shownText(const noqt::Property& p)
 {
     if (p.mixed) {
@@ -85,6 +93,8 @@ wxString shownText(const noqt::Property& p)
 
 BEGIN_EVENT_TABLE(PropertiesPanel, wxScrolledWindow)
 EVT_IDLE(PropertiesPanel::OnIdle)
+EVT_LEFT_DOWN(PropertiesPanel::OnClickBackground)
+EVT_SET_FOCUS(PropertiesPanel::OnSetFocus)
 END_EVENT_TABLE()
 
 PropertiesPanel::PropertiesPanel(wxWindow* parent, int labelWidth, int controlWidth)
@@ -154,6 +164,19 @@ void PropertiesPanel::OnFold(wxCommandEvent& event)
     }
 }
 
+//! A click on the panel, or a label in it: the focus comes here, from the score (as a click
+//! on any other window takes it), so the keys stop going to the score
+void PropertiesPanel::OnClickBackground(wxMouseEvent& event)
+{
+    wxWindow::SetFocus(); // (wxPanel::SetFocus would give it to the first field, scrolling to it)
+    event.Skip();
+}
+
+void PropertiesPanel::OnSetFocus(wxFocusEvent&)
+{
+    // kept here: not passed on to the first field, as a wxPanel would
+}
+
 void PropertiesPanel::OnIdle(wxIdleEvent& event)
 {
     if (IsShownOnScreen()) {
@@ -217,7 +240,9 @@ void PropertiesPanel::rebuild(const std::vector<noqt::Property>& properties)
 
     wxBoxSizer* main = new wxBoxSizer(wxVERTICAL);
     if (properties.empty()) {
-        main->Add(new wxStaticText(this, wxID_ANY, m_source.empty), 0, wxALL, 10);
+        wxStaticText* empty = new wxStaticText(this, wxID_ANY, m_source.empty);
+        empty->Connect(wxEVT_LEFT_DOWN, wxMouseEventHandler(PropertiesPanel::OnClickBackground), NULL, this);
+        main->Add(empty, 0, wxALL, 10);
     }
     std::string section;
     wxFlexGridSizer* grid = NULL;
@@ -246,10 +271,11 @@ void PropertiesPanel::rebuild(const std::vector<noqt::Property>& properties)
     main->AddSpacer(8);
     SetSizer(main);
     Scroll(0, 0);
-    FitInside();
-    Layout();
     m_updating = false;
     Thaw();
+    // after Thaw: on Windows a frozen window gets no scroll bar from this
+    FitInside();
+    Layout();
 }
 
 void PropertiesPanel::addRow(wxSizer* sizer, const noqt::Property& p)
@@ -260,11 +286,21 @@ void PropertiesPanel::addRow(wxSizer* sizer, const noqt::Property& p)
     const wxSize size(m_controlWidth, -1);
     wxBoxSizer* cell = new wxBoxSizer(wxHORIZONTAL);
 
-    sizer->Add(new wxStaticText(this, wxID_ANY, p.kind == Kind::Toggle ? wxString() : fromUtf8(p.label), wxDefaultPosition,
-                                wxSize(m_labelWidth, -1)), 0, wxALIGN_CENTER_VERTICAL);
+    wxStaticText* label = new wxStaticText(this, wxID_ANY, p.kind == Kind::Toggle ? wxString() : fromUtf8(p.label), wxDefaultPosition,
+                                           wxSize(m_labelWidth, -1));
+    label->Connect(wxEVT_LEFT_DOWN, wxMouseEventHandler(PropertiesPanel::OnClickBackground), NULL, this);
+    sizer->Add(label, 0, wxALIGN_CENTER_VERTICAL);
     switch (p.kind) {
     case Kind::Toggle: {
-        wxCheckBox* box = new wxCheckBox(this, wxID_ANY, fromUtf8(p.label), wxDefaultPosition, wxSize(m_controlWidth, -1), wxCHK_3STATE);
+        wxCheckBox* box = new wxCheckBox(this, wxID_ANY, fromUtf8(p.label), wxDefaultPosition, wxDefaultSize, wxCHK_3STATE);
+        // as wide as its label, up to the room the panel has (the label column, the reset button and
+        // a scroll bar take the rest); a label still cut off is shown whole as a tooltip
+        const int room = std::max(m_controlWidth, GetClientSize().x - m_labelWidth - 22 - 16 - 20);
+        const int best = box->GetBestSize().x;
+        box->SetMinSize(wxSize(std::min(std::max(m_controlWidth, best), room), -1));
+        if (best > room) {
+            box->SetToolTip(fromUtf8(p.label));
+        }
         box->Connect(wxEVT_COMMAND_CHECKBOX_CLICKED, wxCommandEventHandler(PropertiesPanel::OnCheck), NULL, this);
         row.control = box;
         break;
@@ -292,6 +328,19 @@ void PropertiesPanel::addRow(wxSizer* sizer, const noqt::Property& p)
         row.control = picker;
         break;
     }
+    case Kind::Fraction: {
+        // [3]/[4], as MuseScore's measure properties
+        wxTextCtrl* texts[2];
+        for (wxTextCtrl*& text : texts) {
+            text = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(36, -1), wxTE_PROCESS_ENTER);
+            text->Connect(wxEVT_COMMAND_TEXT_ENTER, wxCommandEventHandler(PropertiesPanel::OnTextEnter), NULL, this);
+            text->Connect(wxEVT_KILL_FOCUS, wxFocusEventHandler(PropertiesPanel::OnKillFocus), NULL, this);
+            text->Connect(wxEVT_KEY_DOWN, wxKeyEventHandler(PropertiesPanel::OnKey), NULL, this);
+        }
+        row.control = texts[0];
+        row.denominator = texts[1];
+        break;
+    }
     case Kind::Number:
     case Kind::Text: {
         const bool number = p.kind == Kind::Number;
@@ -305,6 +354,23 @@ void PropertiesPanel::addRow(wxSizer* sizer, const noqt::Property& p)
     }
     }
     cell->Add(row.control, 0, wxALIGN_CENTER_VERTICAL);
+    if (p.kind == Kind::Fraction) {
+        wxSpinButton** spins[2] = { &row.spin, &row.spin2 };
+        for (int i = 0; i < 2; ++i) {
+            wxSpinButton* spin = new wxSpinButton(this, wxID_ANY, wxDefaultPosition, wxSize(-1, row.control->GetSize().y),
+                                                  wxSP_VERTICAL | wxSP_ARROW_KEYS | wxSP_WRAP);
+            spin->SetRange(-1000, 1000);
+            spin->SetValue(0);
+            spin->Connect(wxEVT_SCROLL_LINEUP, wxSpinEventHandler(PropertiesPanel::OnSpinUp), NULL, this);
+            spin->Connect(wxEVT_SCROLL_LINEDOWN, wxSpinEventHandler(PropertiesPanel::OnSpinDown), NULL, this);
+            *spins[i] = spin;
+            cell->Add(spin, 0, wxALIGN_CENTER_VERTICAL);
+            if (i == 0) {
+                cell->Add(new wxStaticText(this, wxID_ANY, wxT("/")), 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 4);
+                cell->Add(row.denominator, 0, wxALIGN_CENTER_VERTICAL);
+            }
+        }
+    }
     if (p.kind == Kind::Number) {
         row.spin = new wxSpinButton(this, wxID_ANY, wxDefaultPosition, wxSize(-1, row.control->GetSize().y),
                                     wxSP_VERTICAL | wxSP_ARROW_KEYS | wxSP_WRAP);
@@ -341,6 +407,13 @@ void PropertiesPanel::show(Row& row)
     case Kind::Colour:
         wxStaticCast(row.control, wxColourPickerCtrl)->SetColour(wxColour(fromUtf8(p.text)));
         break;
+    case Kind::Fraction: {
+        long n = 0, d = 0;
+        const bool shown = !p.mixed && parseFraction(p.text, n, d);
+        setText(row.control, shown ? wxString::Format(wxT("%ld"), n) : wxString());
+        setText(row.denominator, shown ? wxString::Format(wxT("%ld"), d) : wxString());
+        break;
+    }
     default:
         setText(row.control, shownText(p));
         break;
@@ -351,7 +424,8 @@ void PropertiesPanel::show(Row& row)
 size_t PropertiesPanel::rowOf(wxObject* control) const
 {
     for (size_t i = 0; i < m_rows.size(); ++i) {
-        if (control == m_rows[i].control || control == m_rows[i].spin || control == m_rows[i].reset) {
+        const Row& r = m_rows[i];
+        if (control == r.control || control == r.spin || control == r.reset || (control && (control == r.denominator || control == r.spin2))) {
             return i;
         }
     }
@@ -378,6 +452,28 @@ void PropertiesPanel::commitText(size_t index)
 {
     Row& row = m_rows[index];
     noqt::Property& p = row.property;
+    if (p.kind == noqt::Property::Kind::Fraction) {
+        wxString numerator = textOf(row.control);
+        wxString denominator = row.denominator->GetValue();
+        numerator.Trim().Trim(false);
+        denominator.Trim().Trim(false);
+        long n = 0, d = 0, n0 = 0, d0 = 0;
+        if (numerator.empty() || denominator.empty()) {
+            return; // (one of them isn't typed yet)
+        }
+        if (!numerator.ToLong(&n) || !denominator.ToLong(&d)) {
+            m_updating = true;
+            show(row);
+            m_updating = false;
+            return;
+        }
+        if (!p.mixed && parseFraction(p.text, n0, d0) && n == n0 && d == d0) {
+            return;
+        }
+        p.text = toUtf8(wxString::Format(wxT("%ld/%ld"), n, d));
+        apply(index); // (a length a measure can't have is refused, and the old one shown again)
+        return;
+    }
     const wxString text = textOf(row.control);
     if (text == shownText(p)) {
         return; // unchanged (or still mixed)
@@ -466,7 +562,11 @@ void PropertiesPanel::OnKey(wxKeyEvent& event)
     switch (event.GetKeyCode()) {
     case WXK_ESCAPE:
         m_updating = true;
-        setText(row.control, shownText(row.property));
+        if (row.denominator) {
+            show(row);
+        } else {
+            setText(row.control, shownText(row.property));
+        }
         m_updating = false;
         if (onDone) {
             onDone();
@@ -475,7 +575,7 @@ void PropertiesPanel::OnKey(wxKeyEvent& event)
     case WXK_UP:
     case WXK_DOWN:
         if (row.spin) {
-            step(row.control, event.GetKeyCode() == WXK_UP ? 1 : -1);
+            step(event.GetEventObject(), event.GetKeyCode() == WXK_UP ? 1 : -1);
             return;
         }
         break;
@@ -502,6 +602,32 @@ void PropertiesPanel::step(wxObject* control, int direction)
         return;
     }
     noqt::Property& p = m_rows[i].property;
+    if (p.kind == noqt::Property::Kind::Fraction) {
+        // the numerator by 1, the denominator by doubling or halving (it's a power of 2)
+        long n = 4, d = 4;
+        parseFraction(p.text, n, d);
+        if (control == m_rows[i].denominator || control == m_rows[i].spin2) {
+            const long next = direction > 0 ? d * 2 : d / 2;
+            if (next < 1 || next > 128 || n > 16 * next) {
+                return;
+            }
+            d = next;
+        } else {
+            if (n + direction < 1 || n + direction > 16 * d) {
+                return;
+            }
+            n += direction;
+        }
+        p.text = toUtf8(wxString::Format(wxT("%ld/%ld"), n, d));
+        p.mixed = false;
+        m_updating = true;
+        show(m_rows[i]);
+        m_updating = false;
+        apply(i);
+        // a held button steps again before the next idle: from this value, on this selection
+        m_signature = m_source.signature ? m_source.signature() : 0;
+        return;
+    }
     const double value = std::min(std::max(p.number + direction * p.step, p.min), p.max);
     if (std::fabs(value - p.number) < 1e-9 && !p.mixed) {
         return;

@@ -156,7 +156,11 @@ struct NewScoreOptions {
     int keyFifths = 0;          // -7 (7 flats) to 7 (7 sharps)
     int timeNumerator = 4;
     int timeDenominator = 4;
-    int measures = 16;
+    int measures = 16;          // not counting the pickup
+    //! A pickup measure before them, e.g. 1/4; 0: none. The last measure is then shortened
+    //! by as much, so the two make a whole measure.
+    int pickupNumerator = 0;
+    int pickupDenominator = 4;
     enum class Paper {
         Template,               // the template's page size
         Letter,
@@ -271,6 +275,20 @@ struct SlidesInfo {
     bool hasRepeats = false;
 };
 
+//! Export Presentation: a slides score (made with Convert to Slides) as a presentation,
+//! as tools/hymnal/slides2ppt makes it
+struct PresentationOptions {
+    bool pptx = true;           // PowerPoint 2007 and later
+    bool ppt = false;           // PowerPoint 97-2003
+    bool pdf = false;           // a page per slide
+    bool png = false;           // a picture per slide (not repeated)
+    bool chorusOnce = false;    // the chorus at the end, not after every verse
+    double dpi = 300.0;         // of the slide pictures
+    std::string font = "Times New Roman"; // of the header and the credits
+    double headerSize = 14.0;   // points
+    double creditsSize = 9.0;
+};
+
 //! As hymnal::SlidesOptions (hymnaltools.h)
 struct SlidesOptions {
     int verses = 1;
@@ -297,7 +315,7 @@ struct SlidesOptions {
 
 //! A property of the selected elements, for a properties panel
 struct Property {
-    enum class Kind { Toggle, Number, Choice, Text, Font, Colour };
+    enum class Kind { Toggle, Number, Choice, Text, Font, Colour, Fraction };  // Fraction: text "n/d"
     std::string id;
     std::string section;        // "General", "Lyrics"...: properties come in order of sections
     std::string label;
@@ -467,6 +485,14 @@ public:
     SlidesInfo slidesInfo() const;
     //! Saves a new score for slides: the music once per verse. This score stays as it is.
     bool saveSlides(const SlidesOptions& options, const std::string& path, std::string& error);
+    //! A score made with Convert to Slides (it knows which slide is which)
+    bool isSlides() const;
+    //! The song's title for the presentation's files and headers
+    std::string slidesTitle() const;
+    //! Writes the presentation into the folder: "Title (16x9).pptx" and so on, and for pictures
+    //! "Title - 1-1.png"... `written`: the files' paths.
+    bool exportPresentation(const PresentationOptions& options, const std::string& folder, std::vector<std::string>& written,
+                            std::string& error);
 
     // --- Style and page settings, score properties ---
 

@@ -40,6 +40,8 @@ private:
     void setTemplate(const wxString& path);
     void OnBrowse(wxCommandEvent&);
     void OnBuiltIn(wxCommandEvent&);
+    void OnOk(wxCommandEvent&);
+    void OnUpdatePickup(wxUpdateUIEvent&);
 
     wxString m_templatePath;
     wxString m_browseDir;
@@ -51,6 +53,9 @@ private:
     wxSpinCtrl* m_timeNumerator = nullptr;
     wxChoice* m_timeDenominator = nullptr;
     wxSpinCtrl* m_measures = nullptr;
+    wxCheckBox* m_pickup = nullptr;
+    wxSpinCtrl* m_pickupNumerator = nullptr;
+    wxChoice* m_pickupDenominator = nullptr;
     wxChoice* m_paper = nullptr;
 
     DECLARE_EVENT_TABLE()

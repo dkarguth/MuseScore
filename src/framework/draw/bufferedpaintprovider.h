@@ -112,6 +112,7 @@ private:
     int m_itemLevel = -1;
     bool m_stateIsUsed = false;
     int m_currentStateNo = 0;
+    std::vector<DrawData::State> m_savedStates; // save(): the state to go back to on restore()
     bool m_isActive = false;
     DrawObjectsLogger* m_drawObjectsLogger = nullptr;
 };

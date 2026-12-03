@@ -68,6 +68,8 @@ private:
         noqt::Property property;
         wxControl* control = NULL;      // check box, choice, text or combo box, colour
         wxSpinButton* spin = NULL;      // numbers
+        wxTextCtrl* denominator = NULL; // fractions: control is the numerator
+        wxSpinButton* spin2 = NULL;     // the denominator's
         wxButton* reset = NULL;
     };
 
@@ -80,6 +82,8 @@ private:
     bool sameRows(const std::vector<noqt::Property>& properties) const;
 
     void OnIdle(wxIdleEvent&);
+    void OnClickBackground(wxMouseEvent&);
+    void OnSetFocus(wxFocusEvent&);
     void OnCheck(wxCommandEvent&);
     void OnChoice(wxCommandEvent&);
     void OnTextEnter(wxCommandEvent&);

@@ -92,6 +92,8 @@ const std::array<StyleDef::StyleValue, size_t(Sid::STYLES)> StyleDef::styleValue
     styleDef(lyricsCrowdedFontFace,                      String()), // for lyrics too crowded (e.g. a condensed font); empty: none
     styleDef(lyricsCrowdedGap,                           0.0_sp),   // crowded: closer to the next syllable than its minimum and this
     styleDef(lyricsBetweenStaves,                        true),     // new lyrics on the last staff above it, else below: between the staves
+    styleDef(lyricsCenterBetweenStaves,                  true),     // lyrics below a staff: centered in the room left above the next staff
+    styleDef(lyricsAlignBetweenStaves,                   true),     // lyrics above a staff on the lines of the same verses below the staff above
     styleDef(lyricsLinesPerVerse,                        1),
 
     styleDef(lyricsMelismaPad,                           0.20_sp),  // the empty space before a melisma line

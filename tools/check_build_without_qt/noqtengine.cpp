@@ -64,6 +64,8 @@
 #include "engraving/dom/timesig.h"
 #include "engraving/infrastructure/mscio.h"
 #include "engraving/dom/chord.h"
+#include "engraving/dom/hook.h"
+#include "engraving/dom/stem.h"
 #include "engraving/dom/input.h"
 #include "engraving/dom/drumset.h"
 #include "engraving/dom/instrtemplate.h"
@@ -389,7 +391,7 @@ void noqt::Document::Impl::repaint()
     }
 }
 
-std::shared_ptr<DrawData> noqt::Document::Impl::paintPage(size_t page, bool printing) const
+std::shared_ptr<DrawData> noqt::Document::Impl::paintPage(size_t page, bool printing, const std::function<void(Painter&)>& extra) const
 {
     auto provider = std::make_shared<BufferedPaintProvider>();
     {
@@ -401,6 +403,9 @@ std::shared_ptr<DrawData> noqt::Document::Impl::paintPage(size_t page, bool prin
         opt.fromPage = static_cast<int>(page);
         opt.toPage = static_cast<int>(page);
         rendering::score::Paint::paintScore(&painter, score, opt);
+        if (extra) {
+            extra(painter);
+        }
         painter.endDraw();
     }
     return provider->drawData();
@@ -670,6 +675,11 @@ bool noqt::Document::selectAt(size_t pageIdx, double x, double y, SelectMode mod
             best = e;
             bestArea = a;
         }
+    }
+    // a flag covers the end of its stem: the stem instead, so that its length can be dragged
+    // (the flag itself has nothing more to edit)
+    if (best && best->isHook() && toHook(best)->chord() && toHook(best)->chord()->stem()) {
+        best = toHook(best)->chord()->stem();
     }
     staff_idx_t staff = best ? best->staffIdx() : muse::nidx;
     if (!best) {
@@ -2133,11 +2143,16 @@ void clearMeasures(MasterScore* masterScore)
     masterScore->updateRepeatList();
 }
 
-// As MasterNotation's createMeasures, without a pickup measure
+// As MasterNotation's createMeasures; with a pickup, the last measure is what the pickup
+// leaves of a whole one (as hymns are written)
 void createMeasures(MasterScore* masterScore, const noqt::NewScoreOptions& options)
 {
     const Fraction timesig(options.timeNumerator, options.timeDenominator);
     masterScore->sigmap()->add(0, timesig);
+    const Fraction pickup = options.pickupNumerator > 0 && options.pickupDenominator > 0
+                            ? Fraction(options.pickupNumerator, options.pickupDenominator).reduced() : Fraction(0, 1);
+    const bool withPickup = pickup > Fraction(0, 1) && pickup < timesig;
+    const int total = withPickup ? options.measures + 1 : options.measures;
 
     KeySigEvent keySigEvent;
     keySigEvent.setConcertKey(static_cast<Key>(std::clamp(options.keyFifths, -7, 7)));
@@ -2145,7 +2160,7 @@ void createMeasures(MasterScore* masterScore, const noqt::NewScoreOptions& optio
         staff->keyList()->clear();
     }
 
-    for (int i = 0; i < options.measures; ++i) {
+    for (int i = 0; i < total; ++i) {
         MeasureBase* measureBase = masterScore->insertMeasure();
         Measure* measure = measureBase && measureBase->isMeasure() ? toMeasure(measureBase) : nullptr;
         if (!measure) {
@@ -2153,10 +2168,15 @@ void createMeasures(MasterScore* masterScore, const noqt::NewScoreOptions& optio
         }
         measure->setTimesig(timesig);
         if (i > 0) {
-            measure->setTicks(timesig);
+            if (withPickup && i == total - 1) {
+                measure->adjustToLen(timesig - pickup); // the rest of the pickup's measure
+            } else {
+                measure->setTicks(timesig);
+            }
             continue;
         }
-        measure->adjustToLen(timesig);
+        measure->setIrregular(withPickup); // (the pickup isn't counted)
+        measure->adjustToLen(withPickup ? pickup : timesig);
         TimeSig* ts = Factory::createTimeSig(masterScore->dummy()->segment());
         ts->setSig(timesig, TimeSigType::NORMAL);
         masterScore->cmdAddTimeSig(measure, /*staffIdx*/ 0, ts, /*local*/ false);
@@ -2238,6 +2258,11 @@ std::unique_ptr<noqt::Document> noqt::Document::create(const NewScoreOptions& op
 {
     if (options.measures < 1 || options.timeNumerator < 1 || options.timeDenominator < 1) {
         error = "a score needs at least one measure and a valid time signature";
+        return nullptr;
+    }
+    if (options.pickupNumerator > 0
+        && Fraction(options.pickupNumerator, options.pickupDenominator) >= Fraction(options.timeNumerator, options.timeDenominator)) {
+        error = "the pickup has to be shorter than a measure";
         return nullptr;
     }
     MasterScore* score = loadTemplate(templateFile(options), error);

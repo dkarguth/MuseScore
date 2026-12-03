@@ -53,8 +53,6 @@ public:
     wxString openSections() const;
     void setOpenSections(const wxString& sections);
 
-    //! For a mouse wheel turned over the panel (Windows sends it to the focused window)
-    void scrollBy(int steps);
     void focusSearch() { m_search->SetFocus(); }
 
 private:

@@ -52,6 +52,7 @@
 #include "beamlayout.h"
 #include "chordlayout.h"
 #include "headerfooterlayout.h"
+#include "lyricslayout.h"
 #include "masklayout.h"
 #include "measurelayout.h"
 #include "slurtielayout.h"
@@ -396,6 +397,10 @@ void PageLayout::collectPage(LayoutContext& ctx)
     }
 
     layoutCrossStaffElements(ctx, page);
+
+    for (System* system : page->systems()) {
+        LyricsLayout::placeBetweenStaves(system, ctx.conf().styleB(Sid::lyricsCenterBetweenStaves));
+    }
 
     for (const System* system : page->systems()) {
         SystemLayout::centerElementsBetweenStaves(system);

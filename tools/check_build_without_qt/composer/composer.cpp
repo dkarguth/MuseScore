@@ -56,6 +56,7 @@
 #include "../palette.h"
 #include "audio.h"
 #include "exportdialog.h"
+#include "presentationdialog.h"
 #include "newscoredialog.h"
 #include "slidesdialog.h"
 #include "splitmeasuresdialog.h"
@@ -65,6 +66,10 @@
 #include "toolbaricons.h"
 #include "scorepropertiesdialog.h"
 #include "shortcuts.h"
+
+// buildnumber.cpp, made at each build (composer/buildnumber.cmake)
+extern const int COMPOSER_BUILD;
+extern const char* const COMPOSER_BUILT;
 
 namespace {
 std::string toUtf8(const wxString& s)
@@ -571,8 +576,6 @@ public:
     std::function<void()> onEdited;
     //! A right click (client position), after selecting what is there
     std::function<void(const wxPoint&)> onContextMenu;
-    //! The wheel was turned over another window; that many lines down
-    std::function<bool(wxWindow* under, int steps)> onWheelElsewhere;
 
     //! The page at a screen position, and where on it (engraving units)
     bool pagePositionAt(const wxPoint& screen, size_t& page, double& px, double& py) const
@@ -896,16 +899,6 @@ private:
 
     void OnMouseWheel(wxMouseEvent& event)
     {
-#ifdef __WXMSW__
-        // Windows sends the wheel here, where the focus is, wherever the mouse is
-        wxWindow* under = wxFindWindowAtPoint(wxGetMousePosition());
-        if (under && under != this && onWheelElsewhere) {
-            const int delta = event.GetWheelDelta() > 0 ? event.GetWheelDelta() : 120;
-            if (onWheelElsewhere(under, -event.GetWheelRotation() * event.GetLinesPerAction() / delta)) {
-                return;
-            }
-        }
-#endif
         if (!event.ControlDown()) {
             event.Skip();
             return;
@@ -1256,15 +1249,6 @@ public:
             return a.category == wxT("Add/Barlines") && a.label.Find(wxT("epeat")) == wxNOT_FOUND ? toolTip(a) + wxT(" barline") : toolTip(a);
         };
         m_palettes->onDone = [this]() { m_canvas->SetFocus(); };
-        m_canvas->onWheelElsewhere = [this](wxWindow* under, int steps) {
-            for (wxWindow* w = under; w; w = w->GetParent()) {
-                if (w == m_palettes) {
-                    m_palettes->scrollBy(steps);
-                    return true;
-                }
-            }
-            return false;
-        };
         m_properties->onChanged = [this]() {
             afterChange(true);
             showMessage();
@@ -1300,6 +1284,7 @@ public:
         m_properties->setDocument(nullptr);
         m_canvas->setDocument(nullptr);
         m_doc = std::move(doc);
+        forgetSlidesOrigin();
         applyShown();
         m_path = path;
         m_lastDir = wxFileName(path).GetPath();
@@ -1348,6 +1333,9 @@ private:
             [this]() { saveAs(); }, hasScore);
         add("export", wxT("File"), wxT("&Export..."), wxT("Export the score as a PDF document or pictures"), wxT("Ctrl+Shift+E"),
             [this]() { exportScore(); }, hasScore);
+        add("export-presentation", wxT("File"), wxT("Export Presen&tation..."),
+            wxT("Make a PowerPoint presentation, a PDF or pictures of these slides (made with Convert to Slides)"), wxT(""),
+            [this]() { exportPresentation(); }, [this]() { return m_doc && m_doc->isSlides(); });
         add("score-properties", wxT("File"), wxT("Score &Properties..."), wxT("Title, composer, lyricist..."), wxT(""),
             [this]() { editScoreProperties(); }, hasScore);
         add("close", wxT("File"), wxT("&Close"), wxT("Close the score"), wxT("Ctrl+W"), [this]() { onCloseScore(); }, hasScore);
@@ -2159,7 +2147,8 @@ private:
     }
 
     //! Keys while a lyric is edited, as MuseScore's: typed characters go into it;
-    //! Space, -, _ and Enter move on to the next note, syllable or verse; arrows past
+    //! Space, -, _ and Enter move on to the next note, syllable or verse (Ctrl+Space and
+    //! Ctrl+- type a space or hyphen in the lyric instead); arrows past
     //! the ends of a lyric move to the next one. Other Ctrl/Alt keys end the edit
     //! and then work as usual (false: passed on to the shortcuts).
     bool textKey(wxKeyEvent& event, bool isChar)
@@ -2224,6 +2213,10 @@ private:
                         m_doc->textSelectAll();
                         break;
                     }
+                    if (lyrics && (k == '-' || k == WXK_SUBTRACT || k == WXK_NUMPAD_SUBTRACT)) {
+                        m_doc->insertText("-"); // a hyphen in the lyric, as MuseScore's Ctrl+- (not zoom out)
+                        break;
+                    }
                 }
                 if (ctrl || event.AltDown()) {
                     m_doc->endEditText(); // e.g. Ctrl+S, Ctrl+Z: as MuseScore, the edit ends first
@@ -2237,7 +2230,7 @@ private:
 #else
             const int c = event.GetKeyCode();
 #endif
-            if (c == wxT(' ') && ctrl) {
+            if ((c == wxT(' ') || (c == wxT('-') && lyrics)) && ctrl) {
                 return true; // already inserted (some systems also send the character)
             } else if (c == wxT(' ') && lyrics) {
                 // (wxGTK doesn't tell Shift with a typed space: the keyboard does)
@@ -3025,6 +3018,15 @@ private:
         settings.Write(wxT("Export/Grayscale"), m_export.picture.grayscale);
         settings.Write(wxT("Export/Trim"), m_export.picture.trim);
         settings.Write(wxT("Export/TrimMargin"), static_cast<long>(m_export.picture.trimMargin));
+        settings.Write(wxT("Presentation/Pptx"), m_presentation.pptx);
+        settings.Write(wxT("Presentation/Ppt"), m_presentation.ppt);
+        settings.Write(wxT("Presentation/Pdf"), m_presentation.pdf);
+        settings.Write(wxT("Presentation/Png"), m_presentation.png);
+        settings.Write(wxT("Presentation/ChorusOnce"), m_presentation.chorusOnce);
+        settings.Write(wxT("Presentation/Dpi"), static_cast<long>(m_presentation.dpi));
+        settings.Write(wxT("Presentation/Font"), fromUtf8(m_presentation.font));
+        settings.Write(wxT("Presentation/HeaderSize"), static_cast<long>(m_presentation.headerSize));
+        settings.Write(wxT("Presentation/CreditsSize"), static_cast<long>(m_presentation.creditsSize));
         settings.Write(wxT("FoldedProperties"), m_properties->foldedSections());
         settings.Write(wxT("Volume"), static_cast<long>(m_volume));
         settings.Write(wxT("OpenPalettes"), m_palettes->openSections());
@@ -3045,6 +3047,23 @@ private:
         m_export.format = format >= 0 && format <= 2 ? static_cast<int>(format) : 0;
         m_export.picture.dpi = std::min(std::max(dpi, 32L), 1200L);
         m_export.picture.trimMargin = static_cast<int>(std::min(std::max(margin, 0L), 1000L));
+
+        noqt::PresentationOptions& p = m_presentation;
+        long pdpi = static_cast<long>(p.dpi), header = static_cast<long>(p.headerSize), credits = static_cast<long>(p.creditsSize);
+        wxString font = fromUtf8(p.font);
+        settings.Read(wxT("Presentation/Pptx"), &p.pptx, p.pptx);
+        settings.Read(wxT("Presentation/Ppt"), &p.ppt, p.ppt);
+        settings.Read(wxT("Presentation/Pdf"), &p.pdf, p.pdf);
+        settings.Read(wxT("Presentation/Png"), &p.png, p.png);
+        settings.Read(wxT("Presentation/ChorusOnce"), &p.chorusOnce, p.chorusOnce);
+        settings.Read(wxT("Presentation/Dpi"), &pdpi, pdpi);
+        settings.Read(wxT("Presentation/Font"), &font, font);
+        settings.Read(wxT("Presentation/HeaderSize"), &header, header);
+        settings.Read(wxT("Presentation/CreditsSize"), &credits, credits);
+        p.dpi = std::min(std::max(pdpi, 50L), 1200L);
+        p.font = font.empty() ? p.font : toUtf8(font);
+        p.headerSize = std::min(std::max(header, 4L), 72L);
+        p.creditsSize = std::min(std::max(credits, 4L), 72L);
     }
 
     void exportScore()
@@ -3126,6 +3145,42 @@ private:
         SetStatusText(paths.size() > 1 ? wxString::Format(wxT("Exported %d pictures"), static_cast<int>(paths.size())) : wxT("Exported ") + done, 0);
     }
 
+    //! File > Export Presentation (a slides score), as tools/hymnal/slides2ppt
+    void exportPresentation()
+    {
+        if (!m_doc || !m_doc->isSlides()) {
+            return;
+        }
+        const wxString title = fromUtf8(m_doc->slidesTitle());
+        PresentationDialog dlg(this, m_presentation, m_path.empty() ? m_lastDir : wxFileName(m_path).GetPath(), title);
+        if (dlg.ShowModal() != wxID_OK) {
+            return;
+        }
+        m_presentation = dlg.options();
+        const wxString folder = dlg.folder();
+        if (!wxFileName::DirExists(folder)) {
+            wxMessageBox(wxT("There's no folder\n\n") + folder, APP_NAME, wxOK | wxICON_ERROR, this);
+            return;
+        }
+        std::vector<std::string> written;
+        std::string error;
+        bool ok = false;
+        {
+            wxBusyCursor busy;
+            SetStatusText(wxT("Making the presentation..."), 0);
+            GetStatusBar()->Update();
+            ok = m_doc->exportPresentation(m_presentation, toUtf8(folder), written, error);
+        }
+        updateStatus();
+        if (!ok) {
+            wxMessageBox(wxT("Can't make the presentation\n\n") + fromUtf8(error), APP_NAME, wxOK | wxICON_ERROR, this);
+            return;
+        }
+        m_lastDir = folder;
+        SetStatusText(written.size() == 1 ? wxT("Exported ") + wxFileName(fromUtf8(written[0])).GetFullName()
+                      : wxString::Format(wxT("Exported %d files to "), static_cast<int>(written.size())) + folder, 0);
+    }
+
     void convertToSlides()
     {
         SlidesDialog dlg(this, m_doc->slidesInfo(), m_slides, m_slidesSize);
@@ -3169,8 +3224,13 @@ private:
             return;
         }
         // opened, as in MuseScore; this score is saved first if need be
+        const wxString original = m_path;
         if (confirmDiscard()) {
-            openFile(path);
+            if (openFile(path) && !original.empty()) {
+                // File > Close on the slides opens this score again (to make the other size next)
+                m_slidesDoc = m_doc.get();
+                m_slidesOrigin = original;
+            }
         } else {
             SetStatusText(wxT("Saved ") + wxFileName(path).GetFullName(), 0);
         }
@@ -3552,6 +3612,7 @@ private:
         m_properties->setDocument(nullptr);
         m_canvas->setDocument(nullptr);
         m_doc = std::move(doc);
+        forgetSlidesOrigin();
         applyShown();
         m_path.clear(); // File > Save asks for a name
         forgetPlayback();
@@ -3597,13 +3658,25 @@ private:
         if (!confirmDiscard()) {
             return;
         }
+        const wxString origin = m_doc && m_doc.get() == m_slidesDoc ? m_slidesOrigin : wxString();
         stopPlaying();
         m_properties->setDocument(nullptr);
         m_canvas->setDocument(nullptr);
         m_doc.reset();
+        forgetSlidesOrigin();
         m_path.clear();
         updateTitle();
         updateStatus();
+        // slides made by Convert to Slides: back to the score they were made from
+        if (!origin.empty() && wxFileName::FileExists(origin)) {
+            openFile(origin);
+        }
+    }
+
+    void forgetSlidesOrigin()
+    {
+        m_slidesDoc = nullptr;
+        m_slidesOrigin.clear();
     }
 
     void OnIdle(wxIdleEvent& event)
@@ -3650,7 +3723,8 @@ private:
 
     void onAbout()
     {
-        wxMessageBox(APP_NAME + wxT("\n\nMuseScore's engraving engine, without Qt.\n")
+        wxMessageBox(APP_NAME + wxString::Format(wxT(", build %d"), COMPOSER_BUILD) + wxT("\nBuilt ") + fromUtf8(COMPOSER_BUILT)
+                     + wxT("\n\nMuseScore's engraving engine, without Qt.\n")
                      + wxT("Rendering: FreeType\nInterface: ") + wxString(wxVERSION_STRING),
                      wxT("About ") + APP_NAME, wxOK | wxICON_INFORMATION, this);
     }
@@ -3750,6 +3824,10 @@ private:
     wxString m_defaultLayout;
     wxString m_stylePage;
     ExportSettings m_export;
+    noqt::PresentationOptions m_presentation;
+    // Convert to Slides opened these slides (still open) from this score, to go back to it on Close
+    const noqt::Document* m_slidesDoc = nullptr;
+    wxString m_slidesOrigin;
     noqt::SlidesOptions m_slides;  // as last used
     int m_slidesSize = SlidesDialog::Wide;
     PropertiesPanel* m_properties = nullptr;
@@ -3825,6 +3903,40 @@ END_EVENT_TABLE()
 class ComposerApp : public wxApp
 {
 public:
+    //! Windows sends the mouse wheel to the window with the focus, wherever the mouse is:
+    //! here it goes to the scrolled window under the mouse instead (the score, the palettes,
+    //! the properties), as on Linux
+    int FilterEvent(wxEvent& event) override
+    {
+#ifdef __WXMSW__
+        if (event.GetEventType() == wxEVT_MOUSEWHEEL && !m_inWheel) {
+            wxWindow* target = wxDynamicCast(event.GetEventObject(), wxWindow);
+            wxWindow* under = wxFindWindowAtPoint(wxGetMousePosition());
+            // (not when the mouse is over the window that has it, e.g. a focused list)
+            for (wxWindow* w = under; w && target; w = w->IsTopLevel() ? NULL : w->GetParent()) {
+                if (w == target) {
+                    return -1;
+                }
+            }
+            for (wxWindow* w = under; w; w = w->IsTopLevel() ? NULL : w->GetParent()) {
+                if (wxDynamicCast(w, wxScrolledWindow)) {
+                    wxMouseEvent wheel(*static_cast<wxMouseEvent*>(&event));
+                    wheel.SetEventObject(w);
+                    wheel.SetId(w->GetId());
+                    const wxPoint at = w->ScreenToClient(wxGetMousePosition());
+                    wheel.m_x = at.x;
+                    wheel.m_y = at.y;
+                    m_inWheel = true;
+                    w->GetEventHandler()->ProcessEvent(wheel);
+                    m_inWheel = false;
+                    return 1;
+                }
+            }
+        }
+#endif
+        return -1;
+    }
+
     bool OnInit() override
     {
         // The keyboard shortcuts file goes in this app's user data folder
@@ -3871,6 +3983,9 @@ public:
         }
         return true;
     }
+
+private:
+    bool m_inWheel = false;
 };
 
 IMPLEMENT_APP(ComposerApp)

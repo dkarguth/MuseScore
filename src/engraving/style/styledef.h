@@ -104,6 +104,8 @@ enum class Sid : short {
     lyricsCrowdedFontFace,
     lyricsCrowdedGap,
     lyricsBetweenStaves,
+    lyricsCenterBetweenStaves,
+    lyricsAlignBetweenStaves,
     lyricsLinesPerVerse,
     lyricsMelismaPad,
 	lyricsMelismaDotDiameter,

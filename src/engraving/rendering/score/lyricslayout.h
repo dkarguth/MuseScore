@@ -64,6 +64,9 @@ public:
     static void applyCrowdedFont(System* system, LayoutContext& ctx);
     static void justifyWords(System* system, LayoutContext& ctx);
     static void layoutVerseBraces(System* system, LayoutContext& ctx);
+    // lyrics between two staves: those above the lower staff lined up with those below the upper one
+    // (Sid::lyricsAlignBetweenStaves), and with center, all centered between the staves
+    static void placeBetweenStaves(System* system, bool center);
 
 private:
     static void createOrRemoveLyricsLine(Lyrics* item, LayoutContext& ctx);
@@ -89,6 +92,9 @@ private:
 
     static void addToSkyline(System* system, staff_idx_t staffIdx, LayoutContext& ctx, const LyricsVersesMap& lyricsVersesAbove,
                              const LyricsVersesMap& lyricsVersesBelow);
+    static void lineUpVerses(const LyricsVersesMap& verses, const LyricsVersesMap& others, double shift, double lineHeightFactor);
+    static void moveVerses(const LyricsVersesMap& verses, double diff);
+    static bool canLineUp(const LyricsVersesMap& verses, const LyricsVersesMap& others, double minDistance);
 
     static double lyricsLineStartX(const LyricsLineSegment* item);
     static double lyricsLineEndX(const LyricsLineSegment* item, const Lyrics* endLyrics = nullptr);

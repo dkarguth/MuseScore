@@ -36,6 +36,8 @@ fi
 ninja -C "$OUT" score_layout_noqt composer > "$BUILD_ROOT/build.log" 2>&1 \
     || { grep -E "error|Error" "$BUILD_ROOT/build.log" | head -40; exit 1; }
 
+echo "composer build $(cat "$MU_ROOT/builds/composer-build-number" 2>/dev/null)"
+
 # --- package ------------------------------------------------------------------
 rm -rf "$DIST"
 mkdir -p "$DIST"

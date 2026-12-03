@@ -276,7 +276,7 @@ Targets typed(std::initializer_list<ElementType> list)
 }
 
 //! Parts of a compound property
-enum class Piece { Whole, X, Y, HAlign, Bold, Italic, Underline, Length, StaffVisible, Stemless };
+enum class Piece { Whole, X, Y, HAlign, Bold, Italic, Underline, Length, StaffVisible, Stemless, StaffHide };
 
 struct Def {
     const char* id;
@@ -450,7 +450,7 @@ const std::vector<Def>& definitions()
         number("min-distance", "Position", "Min. distance", Pid::MIN_DISTANCE, marks, -50, 50, 0.1, 2, "sp"),
         number("leading-space", "Position", "Space before", Pid::LEADING_SPACE, segments, -50, 50, 0.1, 2, "sp"),
 
-        part(Def { "measure-length", "Measure", "Actual length", Pid::TIMESIG_ACTUAL, Kind::Text, measures, {} }, Piece::Length),
+        part(Def { "measure-length", "Measure", "Actual length", Pid::TIMESIG_ACTUAL, Kind::Fraction, measures, {} }, Piece::Length),
         scaled(number("measure-width", "Measure", "Width", Pid::USER_STRETCH, measures, 10, 1000, 5, 0, "%"), 100.0),
         toggle("measure-irregular", "Measure", "Not counted", Pid::IRREGULAR, measures),
         number("measure-offset", "Measure", "Add to number", Pid::NO_OFFSET, measures, -9999, 9999, 1, 0, ""),
@@ -460,6 +460,11 @@ const std::vector<Def>& definitions()
         toggle("measure-break-mmrest", "Measure", "Break rests here", Pid::BREAK_MMR, measures),
         part(toggle("measure-visible", "Measure", "Staff visible", Pid::IRREGULAR, measures), Piece::StaffVisible),
         part(toggle("measure-stemless", "Measure", "Stemless", Pid::IRREGULAR, measures), Piece::Stemless),
+        // the selected staves (not only these measures): left out of systems where they're empty
+        // if Automatic and the style says so (Style > Score > Hide empty staves), or Always
+        part(choice("staff-hide-empty", "Staff", "Hide when empty", Pid::HIDE_WHEN_EMPTY, measures,
+                    { { int(AutoOnOff::AUTO), "Automatic" }, { int(AutoOnOff::ON), "Always" }, { int(AutoOnOff::OFF), "Never" } }),
+             Piece::StaffHide),
     };
     return defs;
 }
@@ -573,6 +578,34 @@ bool measureStaffToggle(const Def& d, const EngravingItem* e)
     return true;
 }
 
+//! The selected staves' "hide when empty"; `mixed`: they differ
+int staffHide(const Score* score, bool* mixed = nullptr)
+{
+    const auto staves = selectedStaves(score);
+    int value = int(AutoOnOff::AUTO);
+    for (staff_idx_t i = staves.first; i < staves.second; ++i) {
+        const int v = int(score->staff(i)->hideWhenEmpty());
+        if (i == staves.first) {
+            value = v;
+        } else if (v != value && mixed) {
+            *mixed = true;
+        }
+    }
+    return value;
+}
+
+void setStaffHide(Score* score, AutoOnOff value)
+{
+    const auto staves = selectedStaves(score);
+    for (staff_idx_t i = staves.first; i < staves.second; ++i) {
+        Staff* staff = score->staff(i);
+        if (staff->hideWhenEmpty() != value) {
+            staff->undoChangeProperty(Pid::HIDE_WHEN_EMPTY, PropertyValue::fromValue(value));
+        }
+    }
+    score->setLayoutAll();
+}
+
 bool ofMeasureStaves(const Def& d)
 {
     return d.part == Piece::StaffVisible || d.part == Piece::Stemless;
@@ -633,6 +666,10 @@ bool isDefault(const Def& d, const EngravingItem* e)
     if (d.part == Piece::Length) {
         return toMeasure(e)->ticks() == toMeasure(e)->timesig();
     }
+    if (d.part == Piece::StaffHide) {
+        bool mixed = false;
+        return staffHide(e->score(), &mixed) == int(AutoOnOff::AUTO) && !mixed;
+    }
     switch (e->propertyFlags(d.pid)) {
     case PropertyFlags::STYLED: return true;
     case PropertyFlags::UNSTYLED: return false;
@@ -655,6 +692,9 @@ bool isDefault(const Def& d, const EngravingItem* e)
 Items targetsOf(const Def& d, const Items& items)
 {
     Items targets = d.targets(items);
+    if (d.part == Piece::StaffHide) {
+        return targets; // (a property of the staves, not of the measures)
+    }
     targets.erase(std::remove_if(targets.begin(), targets.end(), [&d](EngravingItem* e) { return !e->getProperty(d.pid).isValid(); }),
                   targets.end());
     return targets;
@@ -715,7 +755,9 @@ std::vector<noqt::Property> noqt::Document::selectionProperties() const
         }
         bool first = true;
         for (const EngravingItem* e : targets) {
-            const PropertyValue v = e->getProperty(d.pid);
+            bool staffMixed = false;
+            const PropertyValue v = d.part == Piece::StaffHide ? PropertyValue(staffHide(e->score(), &staffMixed)) : e->getProperty(d.pid);
+            p.mixed = p.mixed || staffMixed;
             Property q;
             switch (d.kind) {
             case Kind::Toggle:
@@ -773,6 +815,15 @@ bool noqt::Document::setSelectionProperty(const Property& p)
         return m->setMeasureLengths(targets, parseLength(p.text));
     }
     const size_t before = score->undoStack()->currentIndex();
+    if (d->part == Piece::StaffHide) {
+        score->startCmd(TranslatableString("undoableAction", "Edit staff properties"));
+        setStaffHide(score, AutoOnOff(d->choices[static_cast<size_t>(p.choice)].value));
+        score->endCmd();
+        if (score->undoStack()->currentIndex() != before) {
+            m->repaint();
+        }
+        return true;
+    }
     score->startCmd(TranslatableString("undoableAction", "Edit properties"));
     for (EngravingItem* e : targets) {
         if (d->pid == Pid::VISIBLE) {
@@ -827,7 +878,10 @@ bool noqt::Document::resetSelectionProperty(const std::string& id)
     }
     const size_t before = score->undoStack()->currentIndex();
     score->startCmd(TranslatableString("undoableAction", "Reset properties"));
-    for (EngravingItem* e : targets) {
+    if (d->part == Piece::StaffHide) {
+        setStaffHide(score, AutoOnOff::AUTO);
+    }
+    for (EngravingItem* e : d->part == Piece::StaffHide ? Items() : targets) {
         if (d->pid == Pid::VISIBLE) {
             score->undoChangeVisible(e, true);
         } else if (ofMeasureStaves(*d)) {

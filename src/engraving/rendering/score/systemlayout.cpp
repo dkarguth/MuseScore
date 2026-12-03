@@ -2611,6 +2611,9 @@ void SystemLayout::layout2(System* system, LayoutContext& ctx)
     //---------------------------------------------------
 
     SystemLayout::layoutInstrumentNames(system, ctx);
+
+    // the staves are placed: lyrics above a staff to the lines of those below the staff above
+    LyricsLayout::placeBetweenStaves(system, false);
 }
 
 double SystemLayout::minVertSpaceForCrossStaffBeams(System* system, staff_idx_t staffIdx1, staff_idx_t staffIdx2, LayoutContext& ctx)

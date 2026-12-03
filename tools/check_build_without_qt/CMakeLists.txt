@@ -100,6 +100,8 @@ add_library(noqt_engine STATIC
     addnotation.cpp
     notationpalette.cpp
     slides.cpp
+    presentation.cpp
+    pptrecords.h
     renderstats.h
     stdfilesystem.cpp
     stdfilesystem.h
@@ -188,10 +190,24 @@ if (WX_CONFIG)
     list(TRANSFORM WX_CXXFLAGS REPLACE "^-I" "-isystem") # no warnings from wx 2.8's own headers
     message(STATUS "composer: wxWidgets ${WX_VERSION}")
 
-    add_executable(composer composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h
+    # The build number in Help > About: one more whenever anything the composer is made of
+    # has changed (its sources, the engine), counted for all builds (Linux and Windows) in
+    # the repository's builds folder
+    set(COMPOSER_BUILD_COUNTER "${CMAKE_CURRENT_SOURCE_DIR}/../../builds/composer-build-number" CACHE FILEPATH
+        "File with the composer's last build number")
+    file(GLOB COMPOSER_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/composer/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/composer/*.h")
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/buildnumber.cpp"
+        COMMAND "${CMAKE_COMMAND}" "-DCOUNTER=${COMPOSER_BUILD_COUNTER}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/buildnumber.cpp"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/composer/buildnumber.cmake"
+        DEPENDS ${COMPOSER_INPUTS} noqt_engine engraving muse_draw muse_global "${CMAKE_CURRENT_SOURCE_DIR}/composer/buildnumber.cmake"
+        COMMENT "Composer build number"
+        VERBATIM)
+
+    add_executable(composer "${CMAKE_CURRENT_BINARY_DIR}/buildnumber.cpp" composer/composer.cpp composer/shortcuts.cpp composer/shortcuts.h composer/newscoredialog.cpp composer/newscoredialog.h
         composer/propertiespanel.cpp composer/propertiespanel.h
         composer/palettepanel.cpp composer/palettepanel.h composer/toolbaricons.cpp composer/toolbaricons.h
         composer/exportdialog.cpp composer/exportdialog.h composer/slidesdialog.cpp composer/slidesdialog.h
+        composer/presentationdialog.cpp composer/presentationdialog.h
         composer/styledialog.cpp composer/styledialog.h composer/scorepropertiesdialog.cpp composer/scorepropertiesdialog.h
         composer/splitmeasuresdialog.cpp composer/splitmeasuresdialog.h
         composer/audio.cpp composer/audio.h ${WIN2K_COMPAT_SOURCES})

@@ -250,10 +250,19 @@ const Brush& BufferedPaintProvider::brush() const
 
 void BufferedPaintProvider::save()
 {
+    m_savedStates.push_back(currentState());
 }
 
+// back to the pen, brush, font and transform at the matching save(), as the painter goes back to
+// its own (otherwise e.g. the scale of a symbol drawn last stays on what an item draws after it)
 void BufferedPaintProvider::restore()
 {
+    if (m_savedStates.empty()) {
+        return;
+    }
+    const DrawData::State saved = m_savedStates.back();
+    m_savedStates.pop_back();
+    editableState() = saved;
 }
 
 double BufferedPaintProvider::deviceLogicalDpi() const
@@ -369,4 +378,5 @@ void BufferedPaintProvider::clear()
 {
     m_buf = std::make_shared<DrawData>();
     m_itemLevel = -1;
+    m_savedStates.clear();
 }

@@ -30,6 +30,7 @@
 #include <set>
 #include <vector>
 
+#include "draw/painter.h"
 #include "draw/types/drawdata.h"
 #include "engraving/dom/lyrics.h"
 #include "engraving/dom/masterscore.h"
@@ -102,7 +103,9 @@ struct noqt::Document::Impl {
     mu::engraving::EngravingItem* measureAt(size_t page, double x, double y, mu::engraving::staff_idx_t& staff) const;
 
     //! Draws one page: as on screen (with the formatting marks), or as printed
-    std::shared_ptr<muse::draw::DrawData> paintPage(size_t page, bool printing) const;
+    //! `extra`: draws more on the page, over the score (e.g. a presentation's headers)
+    std::shared_ptr<muse::draw::DrawData> paintPage(size_t page, bool printing,
+                                                    const std::function<void(muse::draw::Painter&)>& extra = nullptr) const;
 };
 
 namespace noqt::detail {

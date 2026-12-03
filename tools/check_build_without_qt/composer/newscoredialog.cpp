@@ -51,6 +51,7 @@ const int DENOMINATOR_COUNT = sizeof(DENOMINATORS) / sizeof(DENOMINATORS[0]);
 
 enum {
     ID_BROWSE = wxID_HIGHEST + 1,
+    ID_PICKUP_LENGTH,           // (both of its fields: enabled with the check box)
     ID_BUILT_IN,
 };
 
@@ -69,6 +70,8 @@ wxString fromUtf8(const std::string& s)
 BEGIN_EVENT_TABLE(NewScoreDialog, wxDialog)
     EVT_BUTTON(ID_BROWSE, NewScoreDialog::OnBrowse)
     EVT_BUTTON(ID_BUILT_IN, NewScoreDialog::OnBuiltIn)
+    EVT_BUTTON(wxID_OK, NewScoreDialog::OnOk)
+    EVT_UPDATE_UI(ID_PICKUP_LENGTH, NewScoreDialog::OnUpdatePickup)
 END_EVENT_TABLE()
 
 NewScoreDialog::NewScoreDialog(wxWindow* parent, const wxString& templatePath, const wxString& browseDir)
@@ -127,6 +130,22 @@ NewScoreDialog::NewScoreDialog(wxWindow* parent, const wxString& templatePath, c
     label(wxT("&Measures:"));
     m_measures = new wxSpinCtrl(this, wxID_ANY, wxT("16"), wxDefaultPosition, wxSize(80, -1), wxSP_ARROW_KEYS, 1, 999, 16);
     grid->Add(m_measures, 0);
+
+    // a pickup (anacrusis): a short first measure, not counted; the last measure is shortened to match
+    m_pickup = new wxCheckBox(this, wxID_ANY, wxT("P&ickup measure:"));
+    m_pickup->SetToolTip(wxT("A short first measure (not counted). The last measure is shortened by as much, so together they make a whole measure."));
+    grid->Add(m_pickup, 0, wxALIGN_CENTER_VERTICAL);
+    wxBoxSizer* pickup = new wxBoxSizer(wxHORIZONTAL);
+    m_pickupNumerator = new wxSpinCtrl(this, ID_PICKUP_LENGTH, wxT("1"), wxDefaultPosition, wxSize(60, -1), wxSP_ARROW_KEYS, 1, 32, 1);
+    pickup->Add(m_pickupNumerator, 0, wxALIGN_CENTER_VERTICAL);
+    pickup->Add(new wxStaticText(this, wxID_ANY, wxT(" / ")), 0, wxALIGN_CENTER_VERTICAL);
+    m_pickupDenominator = new wxChoice(this, ID_PICKUP_LENGTH);
+    for (int d : DENOMINATORS) {
+        m_pickupDenominator->Append(wxString::Format(wxT("%d"), d));
+    }
+    m_pickupDenominator->SetSelection(2); // 4: a quarter note
+    pickup->Add(m_pickupDenominator, 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(pickup, 0);
 
     label(wxT("&Paper:"));
     const wxString papers[] = { wxT("As in the template"), wxT("Letter (8.5 x 11 in)"), wxT("A4 (210 x 297 mm)") };
@@ -190,6 +209,24 @@ void NewScoreDialog::OnBuiltIn(wxCommandEvent&)
     setTemplate(wxEmptyString);
 }
 
+void NewScoreDialog::OnUpdatePickup(wxUpdateUIEvent& event)
+{
+    event.Enable(m_pickup->GetValue());
+}
+
+void NewScoreDialog::OnOk(wxCommandEvent& event)
+{
+    const noqt::NewScoreOptions o = options();
+    // n/d < N/D, without fractions
+    if (o.pickupNumerator > 0 && o.pickupNumerator * o.timeDenominator >= o.timeNumerator * o.pickupDenominator) {
+        wxMessageBox(wxString::Format(wxT("The pickup has to be shorter than a whole measure of %d/%d."), o.timeNumerator,
+                                      o.timeDenominator), wxT("New Score"), wxOK | wxICON_WARNING, this);
+        m_pickupNumerator->SetFocus();
+        return;
+    }
+    event.Skip();
+}
+
 noqt::NewScoreOptions NewScoreDialog::options() const
 {
     noqt::NewScoreOptions o;
@@ -202,6 +239,11 @@ noqt::NewScoreOptions NewScoreDialog::options() const
     const int d = m_timeDenominator->GetSelection();
     o.timeDenominator = d >= 0 && d < DENOMINATOR_COUNT ? DENOMINATORS[d] : 4;
     o.measures = m_measures->GetValue();
+    if (m_pickup->GetValue()) {
+        const int pd = m_pickupDenominator->GetSelection();
+        o.pickupNumerator = m_pickupNumerator->GetValue();
+        o.pickupDenominator = pd >= 0 && pd < DENOMINATOR_COUNT ? DENOMINATORS[pd] : 4;
+    }
     switch (m_paper->GetSelection()) {
     case 1: o.paper = noqt::NewScoreOptions::Paper::Letter;
         break;

@@ -454,9 +454,3 @@ void PalettePanel::setOpenSections(const wxString& sections)
     m_cells->relayout();
 }
 
-void PalettePanel::scrollBy(int steps)
-{
-    int x, y;
-    m_cells->GetViewStart(&x, &y);
-    m_cells->Scroll(-1, std::max(0, y + steps));
-}

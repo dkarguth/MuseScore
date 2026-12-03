@@ -1192,11 +1192,157 @@ void LyricsLayout::computeVerticalPositions(staff_idx_t staffIdx, System* system
 
     collectLyricsVerses(staffIdx, system, lyricsVersesAbove, lyricsVersesBelow);
 
+    // Lyrics above a staff, with lyrics below the staff shown above it, are lined up with those
+    // (Sid::lyricsAlignBetweenStaves): placed with that staff's, as if on its lines, and taken
+    // into its skyline, so that the staves are kept apart enough for them all. Once the staves
+    // are placed, placeBetweenStaves() puts them on those lines.
+    const bool lineUp = ctx.conf().styleB(Sid::lyricsAlignBetweenStaves);
+    if (lineUp && !lyricsVersesAbove.empty()) {
+        const staff_idx_t prevIdx = system->prevVisibleStaff(staffIdx);
+        if (prevIdx != muse::nidx) {
+            LyricsVersesMap prevAbove;
+            LyricsVersesMap prevBelow;
+            collectLyricsVerses(prevIdx, system, prevAbove, prevBelow);
+            if (!prevBelow.empty() && canLineUp(prevBelow, lyricsVersesAbove, ctx.conf().styleMM(Sid::lyricsMinDistance))) {
+                lyricsVersesAbove.clear();
+            }
+        }
+    }
+    LyricsVersesMap nextAbove;
+    if (lineUp && !lyricsVersesBelow.empty()) {
+        const staff_idx_t nextIdx = system->nextVisibleStaff(staffIdx);
+        if (nextIdx != muse::nidx) {
+            LyricsVersesMap nextBelow;
+            collectLyricsVerses(nextIdx, system, nextAbove, nextBelow);
+            if (canLineUp(lyricsVersesBelow, nextAbove, ctx.conf().styleMM(Sid::lyricsMinDistance))) {
+                // as usual first, so that the dashes and melisma lines are where they go with their lyrics
+            setDefaultPositions(nextIdx, nextAbove, LyricsVersesMap(), ctx);
+            } else {
+                nextAbove.clear();
+            }
+        }
+    }
+
     setDefaultPositions(staffIdx, lyricsVersesAbove, lyricsVersesBelow, ctx);
 
     checkCollisionsWithStaffElements(system, staffIdx, ctx, lyricsVersesAbove, lyricsVersesBelow);
 
+    if (!nextAbove.empty()) {
+        const double lineHeightFactor = ctx.conf().styleD(Sid::lyricsLineHeight);
+        lineUpVerses(lyricsVersesBelow, nextAbove, 0.0, lineHeightFactor);
+
+        // clear of this staff's contents too: this verse and the further ones moved down
+        const double lyricsMinDist = ctx.conf().styleMM(Sid::lyricsMinTopDistance);
+        const SkylineLine& staffSkylineSouth = system->staff(staffIdx)->skyline().south();
+        const int maxBelow = lyricsVersesBelow.crbegin()->first;
+        const int maxNext = nextAbove.crbegin()->first;
+        for (const auto& pair : nextAbove) {
+            SkylineLine verseSkyline = createSkylineForVerse(pair.first, true, nextAbove, system);
+            const double minDistance = -staffSkylineSouth.minDistance(verseSkyline);
+            if (minDistance < lyricsMinDist) {
+                const double diff = lyricsMinDist - minDistance;
+                moveThisVerseAndOuterOnes(pair.first, maxBelow, false, diff, lyricsVersesBelow);
+                moveThisVerseAndOuterOnes(pair.first, maxNext, false, diff, nextAbove);
+            }
+        }
+    }
+
     addToSkyline(system, staffIdx, ctx, lyricsVersesAbove, lyricsVersesBelow);
+    if (!nextAbove.empty()) {
+        addToSkyline(system, staffIdx, ctx, LyricsVersesMap(), nextAbove);
+    }
+}
+
+// Each verse of others to the line of the same verse in verses (past their last one, a line further
+// per verse), shifted by shift: others' y relative to their staff is that of verses' plus shift
+void LyricsLayout::lineUpVerses(const LyricsVersesMap& verses, const LyricsVersesMap& others, double shift, double lineHeightFactor)
+{
+    auto baseline = [](const Lyrics* lyrics) {
+        // where it would be without a moved offset (the default ones differ above and below)
+        return lyrics->yRelativeToStaff() - lyrics->offset().y() + lyrics->propertyDefault(Pid::OFFSET).value<PointF>().y();
+    };
+
+    std::map<int, double> lines;
+    for (const auto& pair : verses) {
+        if (!pair.second.lyrics().empty()) {
+            lines[pair.first] = baseline(pair.second.lyrics().front());
+        }
+    }
+    if (lines.empty()) {
+        return;
+    }
+
+    for (const auto& pair : others) {
+        if (pair.second.lyrics().empty()) {
+            continue;
+        }
+        const Lyrics* first = pair.second.lyrics().front();
+        const int verse = pair.first;
+        auto known = lines.lower_bound(verse);
+        if (known == lines.end()) {
+            known = std::prev(known);
+        } else if (known->first != verse && known != lines.begin()
+                   && verse - std::prev(known)->first < known->first - verse) {
+            known = std::prev(known);
+        }
+        const double y = known->second + (verse - known->first) * first->lineSpacing() * lineHeightFactor + shift;
+        const double diff = y - baseline(first);
+        if (std::abs(diff) > 0.001) {
+            LyricsVersesMap one;
+            one.emplace(pair.first, pair.second);
+            moveVerses(one, diff);
+        }
+    }
+}
+
+// Whether others can go on the lines of the same verses in verses: in each verse, nothing of the
+// two (lyrics, dashes, melisma lines) side by side closer than minDistance, e.g. not where the
+// lower staff echoes the upper one
+bool LyricsLayout::canLineUp(const LyricsVersesMap& verses, const LyricsVersesMap& others, double minDistance)
+{
+    auto spans = [](const LyricsVerse& verse) {
+        std::vector<std::pair<double, double> > out;
+        for (const Lyrics* lyrics : verse.lyrics()) {
+            const RectF r = lyrics->ldata()->bbox().translated(lyrics->pagePos());
+            out.emplace_back(r.left(), r.right());
+        }
+        for (const LyricsLineSegment* line : verse.lines()) {
+            const RectF r = line->ldata()->bbox().translated(line->pagePos());
+            if (r.width() > 0.0) {
+                out.emplace_back(r.left(), r.right());
+            }
+        }
+        return out;
+    };
+
+    for (const auto& pair : others) {
+        auto same = verses.find(pair.first);
+        if (same == verses.end()) {
+            continue;
+        }
+        const auto a = spans(same->second);
+        const auto b = spans(pair.second);
+        for (const auto& x : a) {
+            for (const auto& y : b) {
+                if (x.first < y.second + minDistance && y.first < x.second + minDistance) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+void LyricsLayout::moveVerses(const LyricsVersesMap& verses, double diff)
+{
+    for (const auto& pair : verses) {
+        for (Lyrics* lyrics : pair.second.lyrics()) {
+            lyrics->mutldata()->moveY(diff);
+        }
+        for (LyricsLineSegment* line : pair.second.lines()) {
+            line->move(PointF(0.0, diff));
+        }
+    }
 }
 
 void LyricsLayout::collectLyricsVerses(staff_idx_t staffIdx, System* system, LyricsVersesMap& lyricsVersesAbove,
@@ -1405,6 +1551,155 @@ void LyricsLayout::addToSkyline(System* system, staff_idx_t staffIdx, LayoutCont
             if (lyricsLineSeg->lyricsAddToSkyline()) {
                 Shape lineShape = lyricsLineSeg->shape().translate(lyricsLineSeg->pos());
                 skyline.south().add(lineShape.adjust(0.0, 0.0, 0.0, lyricsVerticalPadding));
+            }
+        }
+    }
+}
+
+// Lyrics between two staves shown one above the other, once the staves are placed:
+// - lyrics above the lower staff on the lines of the same verses below the upper one
+//   (Sid::lyricsAlignBetweenStaves), where both staves have some in the system;
+// - with center, all of them centered in the room between the two staves' other contents, as far
+//   as the lyrics' min. top and bottom distances allow. The staves stay where they are; only the
+//   slack (e.g. a single line of lyrics where the staves are kept apart for longer verses, or by
+//   the min. staff distance) is shared out above and below.
+// Worked out from where things are, so doing it again changes nothing.
+void LyricsLayout::placeBetweenStaves(System* system, bool center)
+{
+    auto isLyricsShape = [](const ShapeElement& el) {
+        const EngravingItem* item = el.item();
+        if (!item) {
+            return false;
+        }
+        if (item->isLyrics() || item->isLyricsLineSegment()) {
+            return true;
+        }
+        const EngravingItem* parent = item->explicitParent() ? item->parentItem() : nullptr;
+        return parent && (parent->isLyrics() || parent->isLyricsLineSegment());
+    };
+
+    const MStyle& style = system->style();
+    const bool lineUp = style.styleB(Sid::lyricsAlignBetweenStaves);
+    if (!lineUp && !center) {
+        return;
+    }
+    const double minTop = style.styleMM(Sid::lyricsMinTopDistance);
+    const double minBottom = style.styleMM(Sid::lyricsMinBottomDistance);
+    const double lineHeightFactor = style.styleD(Sid::lyricsLineHeight);
+    const double systemX = system->pageX();
+
+    for (staff_idx_t staffIdx = 0; staffIdx < system->staves().size(); ++staffIdx) {
+        SysStaff* thisStaff = system->staff(staffIdx);
+        if (!thisStaff->show()) {
+            continue;
+        }
+        const staff_idx_t nextIdx = system->nextVisibleStaff(staffIdx);
+        if (nextIdx == muse::nidx) {
+            continue;
+        }
+        SysStaff* nextStaff = system->staff(nextIdx);
+        const double nextDy = nextStaff->y() - thisStaff->y();
+
+        LyricsVersesMap above;
+        LyricsVersesMap below;
+        collectLyricsVerses(staffIdx, system, above, below);
+        if (below.empty()) {
+            continue;
+        }
+        LyricsVersesMap nextAbove;
+        LyricsVersesMap nextBelow;
+        collectLyricsVerses(nextIdx, system, nextAbove, nextBelow);
+        // lyrics above the next staff: on the lines of this staff's, or (where they would run into
+        // them, e.g. echoing them) on lines of their own; either way centered with them
+        const bool linedUp = !nextAbove.empty() && lineUp && canLineUp(below, nextAbove, style.styleMM(Sid::lyricsMinDistance));
+        if (linedUp) {
+            lineUpVerses(below, nextAbove, -nextDy, lineHeightFactor);
+        }
+        if (!center) {
+            continue;
+        }
+
+        Shape lyricsShape;
+        auto addShapes = [&](const LyricsVersesMap& verses, double dy) {
+            for (const auto& pair : verses) {
+                for (Lyrics* lyrics : pair.second.lyrics()) {
+                    if (lyrics->addToSkyline()) {
+                        lyricsShape.add(lyrics->highResShape().translated(PointF(lyrics->pageX() - systemX,
+                                                                                 lyrics->yRelativeToStaff() + dy)));
+                    }
+                }
+                for (LyricsLineSegment* line : pair.second.lines()) {
+                    if (line->lyricsAddToSkyline()) {
+                        lyricsShape.add(line->shape().translate(line->pos() + PointF(0.0, dy)));
+                    }
+                }
+            }
+        };
+        addShapes(below, 0.0);
+        addShapes(nextAbove, nextDy);
+        if (lyricsShape.empty()) {
+            continue;
+        }
+
+        SkylineLine& thisSouth = thisStaff->skyline().south();
+        const SkylineLine upper = thisSouth.getFilteredCopy(isLyricsShape);
+        SkylineLine lower = nextStaff->skyline().north().getFilteredCopy(isLyricsShape);
+        lower.translateY(nextDy);
+
+        const double spaceAbove = upper.verticalClaranceBelow(lyricsShape);
+        const double spaceBelow = lower.verticalClearanceAbove(lyricsShape);
+        if (spaceAbove >= 1e6 || spaceBelow >= 1e6) {
+            continue;
+        }
+        // The letters (from the cap height of the first line to the baseline of the last) in the
+        // middle between the staves' lines, as far as the notes and stems on either side leave
+        // the min. distances to them
+        double top = DBL_MAX;
+        double bottom = -DBL_MAX;
+        auto addLetters = [&](const LyricsVersesMap& verses, double dy) {
+            for (const auto& pair : verses) {
+                for (const Lyrics* lyrics : pair.second.lyrics()) {
+                    if (!lyrics->addToSkyline() || lyrics->ldata()->blocks.empty()
+                        || lyrics->ldata()->blocks.front().fragments().empty()) {
+                        continue;
+                    }
+                    const TextFragment& f = lyrics->ldata()->blocks.front().fragments().front();
+                    const muse::draw::FontMetrics fm(f.font(lyrics));
+                    const double baseline = lyrics->yRelativeToStaff() + dy;
+                    top = std::min(top, baseline - fm.capHeight());
+                    bottom = std::max(bottom, baseline);
+                }
+            }
+        };
+        addLetters(below, 0.0);
+        addLetters(nextAbove, nextDy);
+        if (top > bottom) {
+            continue;
+        }
+        const double staffBottom = system->score()->staff(staffIdx)->staffHeight(system->firstMeasure() ? system->firstMeasure()->tick() : Fraction(0, 1));
+        const double middle = 0.5 * (staffBottom + nextDy);
+        double yMove = middle - 0.5 * (top + bottom);
+        // never closer than now to the notes above or below, if already closer than the min.
+        yMove = std::min(yMove, std::max(0.0, spaceBelow - minBottom));
+        yMove = std::max(yMove, std::min(0.0, minTop - spaceAbove));
+        if (std::abs(yMove) < 0.01 * system->spatium()) {
+            continue;
+        }
+
+        moveVerses(below, yMove);
+        moveVerses(nextAbove, yMove);
+        // in this staff's skyline (those above the next staff too, when lined up)
+        for (ShapeElement& el : thisSouth.elements()) {
+            if (isLyricsShape(el)) {
+                el.translate(0.0, yMove);
+            }
+        }
+        // otherwise in the next staff's
+        if (!linedUp) {
+            for (ShapeElement& el : nextStaff->skyline().north().elements()) {
+                if (isLyricsShape(el)) {
+                    el.translate(0.0, yMove);
+                }
             }
         }
     }

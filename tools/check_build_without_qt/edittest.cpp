@@ -249,6 +249,27 @@ int main(int argc, char** argv)
             o.expandRepeats = info.hasRepeats;
             o.chorusOnNewSlide = info.chorusMeasure > 0;
             ok = doc->saveSlides(o, arg.substr(arg.find(':', 7) + 1), error);
+        } else if (arg.rfind("present:", 0) == 0) {
+            // present:FORMATS[,once]:FOLDER, e.g. present:pptx,ppt,pdf,png:/tmp/out
+            const size_t c2 = arg.find(':', 8);
+            const std::string formats = "," + arg.substr(8, c2 - 8) + ",";
+            noqt::PresentationOptions o;
+            o.pptx = formats.find(",pptx,") != std::string::npos;
+            o.ppt = formats.find(",ppt,") != std::string::npos;
+            o.pdf = formats.find(",pdf,") != std::string::npos;
+            o.png = formats.find(",png,") != std::string::npos;
+            o.chorusOnce = formats.find(",once,") != std::string::npos;
+            o.dpi = 150;
+            for (const std::string& f : { std::string("600"), std::string("300"), std::string("1200") }) {
+                if (formats.find("," + f + ",") != std::string::npos) {
+                    o.dpi = std::atof(f.c_str());
+                }
+            }
+            std::vector<std::string> written;
+            ok = doc->exportPresentation(o, arg.substr(c2 + 1), written, error);
+            for (const std::string& w : written) {
+                std::printf("wrote %s\n", w.c_str());
+            }
         } else if (arg.rfind("add:", 0) == 0) {
             ok = doc->add(arg.substr(4));
         } else if (arg.rfind("drop:", 0) == 0) {

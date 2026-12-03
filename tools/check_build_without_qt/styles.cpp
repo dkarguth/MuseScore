@@ -371,6 +371,8 @@ const std::vector<StylePage>& pages()
               row("System breaks", "Fill last system from", Sid::lastSystemFillLimit, {}, "%"),
               row("First system", "Indent", Sid::enableIndentationOnFirstSystem),
               row("First system", "Indentation", Sid::firstSystemIndentationValue),
+              row("Empty staves", "Hide empty staves", Sid::hideEmptyStaves),
+              row("Empty staves", "Not in the first system", Sid::dontHideStavesInFirstSystem),
               row("Brackets", "Bracket thickness", Sid::bracketWidth),
               row("Brackets", "Bracket distance", Sid::bracketDistance),
               row("Brackets", "Brace thickness", Sid::akkoladeWidth),
@@ -456,6 +458,8 @@ const std::vector<StylePage>& pages()
         { "Lyrics", {
               row("Position", "Placement", Sid::lyricsPlacement, { { 0, "Above" }, { 1, "Below" } }),
               row("Position", "New lyrics between the staves", Sid::lyricsBetweenStaves),
+              row("Position", "Center between the staves", Sid::lyricsCenterBetweenStaves),
+              row("Position", "Line up across the staves", Sid::lyricsAlignBetweenStaves),
               piece(row("Position", "Below staff", Sid::lyricsPosBelow), Piece::Y),
               piece(row("Position", "Above staff", Sid::lyricsPosAbove), Piece::Y),
               row("Position", "Min. top distance", Sid::lyricsMinTopDistance),
